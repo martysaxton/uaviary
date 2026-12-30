@@ -1,0 +1,26 @@
+# Python
+/.venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+
+# moon
+/.moon/cache/
+/.moon/docker/
+/.moon/generated/
+/.moon/profile/
+/.moon/temp/
+
+# Builds, generated Unreal hosts, session settings and flights
+/out/
+/runs/
+
+# Unreal's own output, when a project here is opened directly
+/unreal/**/Binaries/
+/unreal/**/DerivedDataCache/
+/unreal/**/Intermediate/
+/unreal/**/Saved/
+/unreal/**/.vs/
+*.sln
+*.slnx
+.vsconfig

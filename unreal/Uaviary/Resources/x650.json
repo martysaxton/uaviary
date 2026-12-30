@@ -1,0 +1,50 @@
+{
+  "SettingsVersion": 2.0,
+  "SimMode": "Multirotor",
+  "ClockType": "SteppableClock",
+  "ClockSpeed": 1.0,
+  "LocalHostIp": "127.0.0.1",
+  "ApiServerPort": 41451,
+  "ViewMode": "Fpv",
+  "OriginGeopoint": { "Latitude": 47.397971057728974, "Longitude": 8.546163739800146, "Altitude": 0.0 },
+  "Vehicles": {
+    "x650": {
+      "VehicleType": "PX4Multirotor",
+      "Model": "X650",
+      "X": 0.0, "Y": 0.0, "Z": 0.0, "Yaw": 90.0,
+      "RC": { "RemoteControlID": -1 },
+      "UseSerial": false,
+      "UseTcp": true,
+      "LockStep": true,
+      "TcpPort": 4560,
+      "QgcHostIp": "",
+      "ControlIp": "127.0.0.1",
+      "ControlPortLocal": 14030,
+      "ControlPortRemote": 14280,
+      "Px4": { "Launch": true, "Instance": 0, "Autostart": 4990, "GroundStationLink": false },
+      "Parameters": {},
+      "Sensors": {
+        "Barometer": { "SensorType": 1, "Enabled": true, "PressureFactorSigma": 0.0001825 }
+      },
+      "Cameras": {
+        "fpv": { "X": 0.12, "Y": 0.0, "Z": -0.05, "Pitch": 0.0, "Roll": 0.0, "Yaw": 0.0 },
+        "d455": {
+          "X": 0.12, "Y": 0.0, "Z": -0.12, "Pitch": 0.0, "Roll": 0.0, "Yaw": 0.0,
+          "CaptureSettings": [
+            { "ImageType": 1, "Width": 1280, "Height": 748, "FOV_Degrees": 87.0, "HideVehicle": true }
+          ]
+        },
+        "d455_color": {
+          "X": 0.12, "Y": 0.059, "Z": -0.12, "Pitch": 0.0, "Roll": 0.0, "Yaw": 0.0,
+          "CaptureSettings": [
+            {
+              "ImageType": 0, "Width": 1280, "Height": 815, "FOV_Degrees": 90.0, "HideVehicle": true,
+              "AutoExposureMethod": 2, "AutoExposureSpeedUp": 100.0, "AutoExposureSpeedDown": 100.0,
+              "MotionBlurAmount": 0.0, "LumenGIEnable": true, "LumenReflectionEnable": true
+            }
+          ]
+        }
+      }
+    }
+  }
+}

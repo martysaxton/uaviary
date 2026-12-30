@@ -1,0 +1,38 @@
+[project]
+name = "uaviary"
+version = "0.1.0"
+description = "Fly simulated drones against the PX4 flight controller"
+requires-python = "==3.12.*"
+license = "Apache-2.0"
+dependencies = ["cosysairsim", "numpy>=2", "pyyaml>=6"]
+
+[dependency-groups]
+dev = ["pymavlink>=2.4", "pytest>=8"]
+# PX4's build scripts. On Windows they run in Cygwin, which has its own Python.
+px4 = [
+    "empy>=3.3,<4 ; sys_platform == 'linux'",
+    "jinja2>=2.8 ; sys_platform == 'linux'",
+    "jsonschema ; sys_platform == 'linux'",
+    "kconfiglib ; sys_platform == 'linux'",
+    "lark ; sys_platform == 'linux'",
+    "packaging ; sys_platform == 'linux'",
+    "pyros-genmsg ; sys_platform == 'linux'",
+    "setuptools<82 ; sys_platform == 'linux'",
+    "toml>=0.9 ; sys_platform == 'linux'",
+]
+
+[tool.uv]
+# Commands run from the checkout, so there is nothing to install.
+package = false
+default-groups = ["dev", "px4"]
+environments = [
+    "sys_platform == 'win32' and platform_machine == 'AMD64'",
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+]
+
+[tool.uv.sources]
+cosysairsim = { path = "deps/airsim/PythonClient" }
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

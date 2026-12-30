@@ -1,0 +1,6 @@
+[submodule "deps/airsim"]
+	path = deps/airsim
+	url = https://github.com/martysaxton/uaviary-airsim.git
+[submodule "deps/px4"]
+	path = deps/px4
+	url = https://github.com/martysaxton/uaviary-px4.git

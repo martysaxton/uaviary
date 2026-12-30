@@ -1,0 +1,4 @@
+# Keep the checkout byte-identical for source hashes on all platforms.
+* text=auto eol=lf
+*.umap binary
+*.uasset binary

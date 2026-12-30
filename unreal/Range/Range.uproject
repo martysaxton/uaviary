@@ -1,0 +1,19 @@
+{
+  "FileVersion": 3,
+  "EngineAssociation": "5.9",
+  "Category": "Science",
+  "Description": "A flat field with a landing pad and targets for the depth camera.",
+  "Modules": [
+    {
+      "Name": "Range",
+      "Type": "Runtime",
+      "LoadingPhase": "Default"
+    }
+  ],
+  "Plugins": [
+    {
+      "Name": "Uaviary",
+      "Enabled": true
+    }
+  ]
+}

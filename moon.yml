@@ -1,0 +1,34 @@
+# Every step checks its inputs again on each run, so moon never reuses a result.
+taskOptions:
+  cache: false
+
+tasks:
+  prereqs:
+    command: uv run --no-project --python 3.12 python -m uaviary.prereqs
+  verify:
+    command: uv run --locked python -m uaviary verify
+    deps: ['~:prereqs']
+
+  px4-development:
+    command: uv run --locked python -m uaviary px4 development
+    deps: ['~:verify']
+  px4-shipping:
+    command: uv run --locked python -m uaviary px4 shipping
+    deps: ['~:verify']
+  airsim-development:
+    command: uv run --locked python -m uaviary airsim development
+    deps: ['~:verify']
+  airsim-shipping:
+    command: uv run --locked python -m uaviary airsim shipping
+    deps: ['~:verify']
+
+  runtime-development:
+    command: uv run --locked python -m uaviary runtime development
+    deps: ['~:px4-development', '~:airsim-development']
+  runtime-shipping:
+    command: uv run --locked python -m uaviary runtime shipping
+    deps: ['~:px4-shipping', '~:airsim-shipping']
+
+  sample:
+    command: uv run --locked python -m uaviary sample
+    deps: ['~:runtime-development']
