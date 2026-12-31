@@ -3,9 +3,11 @@
 from datetime import datetime, timedelta
 import hashlib
 import json
+import queue
 import socket
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -16,6 +18,14 @@ METRICS = {"hover_s", "minimum_rise_m", "horizontal_drift_m", "vertical_range_m"
 RESULT_FIELDS = METRICS | {
     "schema", "run_id", "started_utc", "vehicle", "sensors", "status", "code", "receipt_sha256",
     "platform", "pilot_sha256", "frames_valid", "cleanup", "reason",
+}
+
+# What can end a flight in the air.
+STOPPED = {
+    "crash": RuntimeError("UnrealEditor.exe stopped with code 3"),
+    "file": OSError(13, "Permission denied", "D:\\somebody\\range"),
+    "printed": ValueError("the pilot printed something other than a command report: '/srv/somebody/pilot.py' (no JSON)"),
+    "interrupted": KeyboardInterrupt(),
 }
 
 
@@ -74,6 +84,10 @@ class Runtime:
         if self.fault == "early":
             return [], 0
         messages = [e for e in self.events if e["sim_ns"] > 1005 * MS]
+        if self.fault in STOPPED:
+            if self.polls == 1:
+                return [e for e in messages if e["sim_ns"] <= 3000 * MS], None
+            raise STOPPED[self.fault]
         return messages, 7 if self.fault == "nonzero" else 0
 
     def stop(self, *, timeout_s):
@@ -170,6 +184,17 @@ def test_stale_sample_stops_before_simulation(root, capsys):
         assert capsys.readouterr().err.strip()
 
 
+@pytest.mark.parametrize("platform, course, reason", [
+    ("linux-x86_64", "easy", "Windows"), ("windows-x64", "absent", "easy, medium, hard"), ("windows-x64", "pilot.py", "pilot.py")])
+def test_a_course_that_cannot_be_flown_is_refused_before_launch(root, capsys, platform, course, reason):
+    from uaviary.flight import fly as run
+
+    runtime = Runtime(platform)
+    assert run(root, "pilot.py", "runs/first", runtime=runtime, course=course) == 2
+    assert reason in capsys.readouterr().err
+    assert runtime.lease is None and not (root / "runs").exists()
+
+
 @pytest.mark.parametrize("platform", ["windows-x64", "linux-x86_64"])
 def test_success_records_commands_and_independent_observations(root, platform):
     runtime = Runtime(platform)
@@ -220,6 +245,155 @@ def test_failures_keep_diagnostics_and_release_the_lease(root, fault):
         assert runtime.polls == 3  # 183 wall seconds, with no new observations.
 
 
+def test_without_graphics_the_launch_is_given_up_sooner_with_what_was_missing(root):
+    runtime = Runtime("linux-x86_64", fault="warmup")
+    runtime.waiting = "the flight controller has not connected"
+    assert fly(root, runtime) == 4
+    assert runtime.waits == 1       # 301 wall seconds. The limit is 180, against 900 with graphics.
+    reason = result_for(root, runtime, 4)["reason"]
+    assert "not ready after 180 s" in reason and runtime.waiting in reason
+
+
+@pytest.mark.parametrize("home, rested, missing", [
+    (float("nan"), False, "flight controller"), (47.0, False, "come to rest"), (47.0, True, "camera")])
+def test_a_simulator_that_is_not_ready_says_what_is_missing(monkeypatch, home, rested, missing):
+    from uaviary import session
+
+    monkeypatch.setattr(session, "WINDOWS", True)
+    monkeypatch.setattr(session.time, "sleep", lambda seconds: None)
+    states = [e for e in flight_events() if e.get("kind") == "state" and e["sim_ns"] <= 1005 * MS]
+    simulator = session.Simulator(".")
+    simulator.observer = SimpleNamespace(read=lambda: states if rested else [], vehicles=["x650"], home=[home] * 3)
+    assert simulator.ready() is None
+    assert missing in simulator.waiting
+
+
+@pytest.mark.parametrize("windows, log", [(True, "px4/px4.log"), (False, "px4.log")])
+def test_a_pilot_starts_only_once_the_flight_controller_allows_arming(monkeypatch, tmp_path, windows, log):
+    from uaviary import session
+
+    monkeypatch.setattr(session, "WINDOWS", windows)
+    monkeypatch.setattr(session.time, "sleep", lambda seconds: None)
+    news = [[e for e in flight_events(rendered=windows) if e.get("kind") and e["sim_ns"] <= 1005 * MS], [], []]
+    simulator = session.Simulator(".")
+    simulator.lease = SimpleNamespace(work_dir=tmp_path)
+    simulator.observer = SimpleNamespace(read=lambda: news.pop(0), vehicles=["x650"], home=[47.0] * 3)
+    assert simulator.ready() is None and "arming" in simulator.waiting
+    (tmp_path / log).parent.mkdir(exist_ok=True)
+    (tmp_path / log).write_text("WARN  [health_and_arming_checks] Preflight: GPS fix too low\n", encoding="utf-8")
+    assert simulator.ready() is None and "arming" in simulator.waiting
+    with open(tmp_path / log, "a", encoding="utf-8") as file:
+        file.write("INFO  [commander] \x1b[32mReady for takeoff!\x1b[0m\n")
+    assert simulator.ready()
+
+
+@pytest.mark.parametrize("platform", ["windows-x64", "linux-x86_64"])
+def test_a_good_flight_leaves_its_recording(root, platform):
+    from uaviary import recording
+
+    runtime = Runtime(platform)
+    assert fly(root, runtime) == 0
+    flight = recording.read(root / "runs/first")
+    assert (flight.run_id, flight.status, flight.reason, flight.platform) == (runtime.lease.run_id, "pass", None, platform)
+    observed = [e for e in runtime.events if e.get("kind") == "state"]
+    assert [moment.sim_ns for moment in flight.track] == [e["sim_ns"] for e in observed]
+    assert len(flight.commands) == 14
+
+
+def test_a_course_flight_keeps_its_course_and_contacts(root):
+    from uaviary import courses, flight, recording
+
+    runtime = Runtime()
+    runtime.events.append(dict(schema=1, source="observer", kind="contact", vehicle="x650", sim_ns=3000 * MS, object="Sphere4"))
+    assert flight.fly(root, "pilot.py", "runs/first", runtime=runtime, course="easy") == 4
+    flown = recording.read(root / "runs/first")
+    assert flown.course == courses.named("easy") and flown.contacts == [dict(sim_ns=3000 * MS, object="Sphere4")]
+
+
+@pytest.mark.parametrize("fault, reason", [
+    ("nonzero", "the pilot stopped with code 7"), ("hang", "the pilot was still flying after 180 s"),
+    ("crash", "UnrealEditor.exe stopped with code 3"), ("file", "[Errno 13] Permission denied"),
+    ("printed", "the pilot printed something other than a command report"), ("interrupted", "interrupted")])
+def test_a_flight_that_ends_early_says_so_in_its_recording(root, fault, reason):
+    from uaviary import recording
+
+    runtime = Runtime(fault=fault)
+    if fault == "interrupted":
+        with pytest.raises(KeyboardInterrupt):
+            fly(root, runtime)
+    else:
+        assert fly(root, runtime) == 4
+    # The result keeps the details, which can name folders on this computer. The recording must not.
+    assert json.loads((root / "runs/first/result.json").read_bytes())["reason"].startswith(reason)
+    flight = recording.read(root / "runs/first")
+    assert flight.status == "fail" and flight.reason == reason
+    if fault in STOPPED:
+        assert 2700 * MS < flight.track[-1].sim_ns <= 3000 * MS and len(flight.commands) == 8
+    for name in recording.FILES:
+        assert b"somebody" not in (root / "runs/first" / name).read_bytes()
+
+
+def test_a_moment_without_a_usable_position_does_not_spoil_the_recording(root):
+    from uaviary import recording
+
+    runtime = Runtime()
+    lost = [e for e in runtime.events if e.get("kind") == "state"][10]
+    lost["position_ned_m"][1] = float("nan")
+    assert fly(root, runtime) == 4
+    assert lost["sim_ns"] not in [moment.sim_ns for moment in recording.read(root / "runs/first").track]
+
+
+def test_a_recording_that_cannot_be_saved_does_not_change_the_result(root, monkeypatch, capsys):
+    from uaviary import recording
+
+    def full(*_):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(recording, "write", full)
+    runtime = Runtime()
+    assert fly(root, runtime) == 0
+    assert result_for(root, runtime, 0)["status"] == "pass" and "could not be saved" in capsys.readouterr().err
+
+
+def test_reports_before_an_unreadable_line_are_kept(monkeypatch):
+    from uaviary import session
+
+    report = dict(schema=1, phase="decision", sim_ns=5, velocity_ned_m_s=[1, 0, 0])
+    simulator = session.Simulator(".")
+    simulator.pilot = SimpleNamespace(poll=lambda: 0)
+    simulator.listener = SimpleNamespace(join=lambda timeout: None)
+    simulator.observer = SimpleNamespace(read=lambda: [], sim_ns=9)
+    for line in (json.dumps(report), "hello", json.dumps(report)):
+        simulator.lines.put(line)
+    assert simulator.poll() == ([report | {"source": "pilot"}], None)
+    with pytest.raises(ValueError, match="hello"):
+        simulator.poll()
+
+
+def test_a_contact_is_seen_even_if_the_pilot_asked_first():
+    from uaviary import observer
+
+    vector = SimpleNamespace(x_val=0.0, y_val=0.0, z_val=0.0)
+    turn = SimpleNamespace(w_val=1.0, x_val=0.0, y_val=0.0, z_val=0.0)
+    times = iter(range(1, 5))
+    # The simulator clears has_collided when anybody reads it.
+    touches = iter([(0, ""), (2 * MS, "Sphere1"), (2 * MS, "Sphere1"), (4 * MS, "Sphere1")])
+
+    def collision(vehicle_name):
+        stamp, name = next(touches)
+        return SimpleNamespace(has_collided=False, time_stamp=stamp, object_name=name)
+    client = SimpleNamespace(
+        getMultirotorState=lambda vehicle_name: SimpleNamespace(timestamp=next(times) * 10 * MS, landed_state=1,
+                                                                kinematics_estimated=SimpleNamespace(position=vector)),
+        simGetGroundTruthKinematics=lambda vehicle_name: SimpleNamespace(position=vector, orientation=turn, linear_velocity=vector),
+        simGetCollisionInfo=collision)
+    watcher = observer.Observer.__new__(observer.Observer)
+    watcher.events, watcher.error, watcher.rendered, watcher.sim_ns, watcher.home = queue.SimpleQueue(), None, True, 0, [0.0] * 3
+    watcher.stopping = SimpleNamespace(wait=lambda seconds: False)
+    with pytest.raises(StopIteration):
+        watcher.states(client)
+    assert [(e["sim_ns"], e["object"]) for e in watcher.read() if e["kind"] == "contact"] == [(2 * MS, "Sphere1"), (4 * MS, "Sphere1")]
+
+
 def test_overlapping_leases_share_no_ports_or_working_files(root):
     from uaviary.session import reserve
 
@@ -236,6 +410,22 @@ def test_overlapping_leases_share_no_ports_or_working_files(root):
         assert_released(second)
         assert first.lock_path.is_file() and sentinel.read_bytes() == b"first"
     assert_released(first)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows gives such a port back at once")
+def test_a_port_that_was_just_used_is_not_free_yet():
+    """Linux holds it for up to a minute, and the simulator cannot open it meanwhile."""
+    from uaviary.session import port_free, released
+
+    with socket.create_server(("127.0.0.1", 0)) as server:       # allows reuse, which must not hide it
+        port = server.getsockname()[1]
+        with socket.create_connection(("127.0.0.1", port)) as client:
+            server.accept()[0].close()
+            assert client.recv(1) == b""
+    with socket.socket() as simulator, pytest.raises(OSError):
+        simulator.bind(("127.0.0.1", port))
+    assert not port_free("tcp", port)
+    assert released("tcp", port)        # but no program is left, so a session has cleaned up
 
 
 def test_teardown_only_stops_the_owned_process():

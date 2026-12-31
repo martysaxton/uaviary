@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "aircraft": [
+    {
+      "name": "x650",
+      "title": "Holybro X650",
+      "mass_kg": 2.8,
+      "wheelbase_m": 0.65,
+      "propeller_m": 0.381,
+      "body_height_m": 0.193,
+      "hover_throttle": 0.600103,
+      "settings": {}
+    },
+    {
+      "name": "fpv5",
+      "title": "5-inch FPV quad",
+      "mass_kg": 0.6294,
+      "wheelbase_m": 0.24,
+      "propeller_m": 0.12954,
+      "body_height_m": 0.072,
+      "hover_throttle": 0.3329,
+      "settings": {
+        "Airframe": {
+          "Mass": 0.6294,
+          "BodyBox": { "X": 0.15, "Y": 0.05, "Z": 0.04 },
+          "Rotors": [
+            { "X": 0.081863, "Y": 0.084853, "Z": -0.007546, "Direction": "CCW" },
+            { "X": -0.087843, "Y": -0.084853, "Z": -0.007546, "Direction": "CCW" },
+            { "X": 0.081863, "Y": -0.084853, "Z": -0.007546, "Direction": "CW" },
+            { "X": -0.087843, "Y": 0.084853, "Z": -0.007546, "Direction": "CW" }
+          ],
+          "Inertia": { "Ixx": 0.0017648, "Iyy": 0.0020315, "Izz": 0.0032341, "Ixy": 0.0, "Ixz": -0.0000234, "Iyz": 0.0 },
+          "Rotor": {
+            "C_T": 0.142688, "C_P": 0.0897, "MaxRPM": 31908.1, "PropellerDiameter": 0.12954, "AirDensity": 1.225,
+            "ControlSignalFilterTc": 0.033, "ControlSignalFilterTcDown": 0.033, "ControlIsSpeed": true
+          },
+          "LinearDragCoefficient": 0.0,
+          "AngularDragCoefficient": 0.0
+        },
+        "Px4": {
+          "BootParameters": {
+            "CA_ROTOR_COUNT": 4,
+            "CA_ROTOR0_PX": 0.081863, "CA_ROTOR0_PY": 0.084853, "CA_ROTOR0_PZ": -0.007546, "CA_ROTOR0_KM": 0.012961, "CA_ROTOR0_CT": 7.7,
+            "CA_ROTOR1_PX": -0.087843, "CA_ROTOR1_PY": -0.084853, "CA_ROTOR1_PZ": -0.007546, "CA_ROTOR1_KM": 0.012961, "CA_ROTOR1_CT": 7.7,
+            "CA_ROTOR2_PX": 0.081863, "CA_ROTOR2_PY": -0.084853, "CA_ROTOR2_PZ": -0.007546, "CA_ROTOR2_KM": -0.012961, "CA_ROTOR2_CT": 7.7,
+            "CA_ROTOR3_PX": -0.087843, "CA_ROTOR3_PY": 0.084853, "CA_ROTOR3_PZ": -0.007546, "CA_ROTOR3_KM": -0.012961, "CA_ROTOR3_CT": 7.7,
+            "MPC_THR_HOVER": 0.3329,
+            "MC_ROLLRATE_K": 0.2024, "MC_PITCHRATE_K": 0.2269, "MC_YAWRATE_K": 0.0995,
+            "BAT1_CAPACITY": 1300
+          }
+        }
+      }
+    }
+  ]
+}

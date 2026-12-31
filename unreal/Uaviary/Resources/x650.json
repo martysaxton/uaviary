@@ -19,12 +19,13 @@
       "TcpPort": 4560,
       "QgcHostIp": "",
       "ControlIp": "127.0.0.1",
-      "ControlPortLocal": 14030,
-      "ControlPortRemote": 14280,
-      "Px4": { "Launch": true, "Instance": 0, "Autostart": 4990, "GroundStationLink": false },
+      "ControlPortLocal": 14540,
+      "ControlPortRemote": 14580,
+      "Px4": { "Launch": true, "Instance": 0, "Autostart": 4990, "GroundStationLink": false, "BootParameters": { "SENS_GNSS0_DELAY": 200 } },
       "Parameters": {},
       "Sensors": {
-        "Barometer": { "SensorType": 1, "Enabled": true, "PressureFactorSigma": 0.0001825 }
+        "Barometer": { "SensorType": 1, "Enabled": true, "PressureFactorSigma": 0.0001825 },
+        "Gps": { "SensorType": 3, "Enabled": true, "UpdateLatency": 0.2 }
       },
       "Cameras": {
         "fpv": { "X": 0.12, "Y": 0.0, "Z": -0.05, "Pitch": 0.0, "Roll": 0.0, "Yaw": 0.0 },

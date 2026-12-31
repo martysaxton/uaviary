@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import sys
 
-from . import dependencies, inputs, prepare
+from . import aircraft, dependencies, inputs, prepare
 
 
 def parser():
@@ -19,6 +19,12 @@ def parser():
     flight = steps.add_parser("fly", help="fly a pilot script on the prepared sample and score the flight")
     flight.add_argument("--pilot", required=True, metavar="SCRIPT", help="a Python program you trust")
     flight.add_argument("--out", required=True, metavar="FOLDER", help="a new folder in this checkout for the results")
+    flight.add_argument("--course", metavar="NAME", help="fly through spheres: a sample course's name or a course file")
+    flight.add_argument("--aircraft", default=aircraft.DEFAULT, metavar="NAME", help=f"what to fly: {' or '.join(aircraft.AIRCRAFT)}")
+    viewer = steps.add_parser("watch", help="watch a recorded flight, or choose one from a list")
+    viewer.add_argument("run", nargs="?", metavar="FOLDER", help="a flight's results folder")
+    viewer.add_argument("--at", type=float, metavar="SECONDS", help="start paused at this moment")
+    viewer.add_argument("--picture", metavar="FILE", help="save the screen as a PNG file and stop")
     return top
 
 
@@ -34,7 +40,11 @@ def main(arguments=None):
     if options.step == "fly":
         from .flight import fly
 
-        return fly(root, options.pilot, options.out)
+        return fly(root, options.pilot, options.out, course=options.course, aircraft=options.aircraft)
+    if options.step == "watch":
+        from .watch import watch
+
+        return watch(root, options.run, options.at, options.picture)
     try:
         inputs.symbols(os.environ)
     except ValueError as error:

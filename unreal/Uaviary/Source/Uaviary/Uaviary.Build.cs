@@ -10,6 +10,7 @@ public class Uaviary : ModuleRules
         PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "Json" });
         PrivateDependencyModuleNames.AddRange(new string[] { "AirSim", "Landscape", "Projects", "UMG" }); // UMG for AirSim's HUD header
 
+        RuntimeDependencies.Add("$(PluginDir)/Resources/aircraft.json", StagedFileType.UFS);
         RuntimeDependencies.Add("$(PluginDir)/Resources/x650.json", StagedFileType.UFS);
     }
 }

@@ -5,7 +5,8 @@ import queue
 import threading
 import time
 
-VEHICLE = "x650"
+from . import aircraft
+
 # camera: (AirSim's image type, pixels as floating point)
 CAMERAS = {"d455": ("DepthPlanar", True), "d455_color": ("Scene", False)}
 STATE_INTERVAL_S = 0.04
@@ -37,7 +38,10 @@ class OtherSession(RuntimeError):
 class Observer:
     """Samples the vehicle and, when rendered, both cameras until stopped. ``read`` returns what is new."""
 
-    def __init__(self, host, port, rendered, tag):
+    vehicle = aircraft.DEFAULT
+
+    def __init__(self, host, port, rendered, tag, vehicle):
+        self.vehicle = vehicle
         self.address, self.rendered = dict(ip=host, port=port, timeout_value=30), rendered
         self.events, self.stopping, self.error = queue.SimpleQueue(), threading.Event(), None
         client = self.connect()
@@ -45,10 +49,10 @@ class Observer:
         if tag not in client.getSettingsString():
             raise OtherSession(f"port {port} belongs to another simulator. Wait for it to finish, then fly again.")
         self.vehicles = client.listVehicles()
-        if VEHICLE not in self.vehicles:
-            raise RuntimeError(f"the simulator has {self.vehicles or 'no vehicles'}, not {VEHICLE}")
+        if vehicle not in self.vehicles:
+            raise RuntimeError(f"the simulator has {self.vehicles or 'no vehicles'}, not {vehicle}")
         self.home = [math.nan] * 3
-        self.sim_ns = client.getMultirotorState(vehicle_name=VEHICLE).timestamp
+        self.sim_ns = client.getMultirotorState(vehicle_name=vehicle).timestamp
         # Pictures take much longer than states, so each has its own connection.
         watchers = [self.states, self.frames] if rendered else [self.states]
         self.threads = [threading.Thread(target=self.guard, args=(watch,), daemon=True) for watch in watchers]
@@ -71,39 +75,48 @@ class Observer:
                 self.error = error
 
     def add(self, **event):
-        self.events.put(dict(schema=1, source="observer", vehicle=VEHICLE, **event))
+        self.events.put(dict(schema=1, source="observer", vehicle=self.vehicle, **event))
 
     def states(self, client):
         from cosysairsim import LandedState
 
+        touched = 0
         while not self.stopping.wait(STATE_INTERVAL_S):
-            state = client.getMultirotorState(vehicle_name=VEHICLE)
-            truth = client.simGetGroundTruthKinematics(vehicle_name=VEHICLE)
+            state = client.getMultirotorState(vehicle_name=self.vehicle)
+            truth = client.simGetGroundTruthKinematics(vehicle_name=self.vehicle)
             if state.timestamp == self.sim_ns:
                 continue
             self.sim_ns = state.timestamp
             if not all(map(math.isfinite, self.home)):      # PX4 has none until its GPS has a fix
-                home = client.getHomeGeoPoint(vehicle_name=VEHICLE)
+                home = client.getHomeGeoPoint(vehicle_name=self.vehicle)
                 self.home = [home.latitude, home.longitude, home.altitude]
             self.add(kind="state", sim_ns=state.timestamp,
                      landed_state="Landed" if state.landed_state == LandedState.Landed else "Flying",
-                     position_ned_m=vector(truth.position), estimated_ned_m=vector(state.kinematics_estimated.position))
+                     position_ned_m=vector(truth.position), estimated_ned_m=vector(state.kinematics_estimated.position),
+                     orientation_wxyz=[getattr(truth.orientation, f"{part}_val") for part in "wxyz"],
+                     velocity_ned_m_s=vector(truth.linear_velocity))
+            if self.rendered:       # without rendering there is nothing but the ground to touch
+                touch = client.simGetCollisionInfo(vehicle_name=self.vehicle)
+                # Not has_collided: the simulator clears it for everyone when the pilot asks first.
+                if touch.time_stamp != touched:
+                    touched = touch.time_stamp
+                    self.add(kind="contact", sim_ns=touched, object=touch.object_name)
 
     def frames(self, client):
         from cosysairsim import ImageRequest, ImageType
 
         requests = [ImageRequest(name, getattr(ImageType, kind), floats, False) for name, (kind, floats) in CAMERAS.items()]
         while not self.stopping.wait(FRAME_INTERVAL_S):
-            for camera, image in zip(CAMERAS, client.simGetImages(requests, vehicle_name=VEHICLE)):
+            for camera, image in zip(CAMERAS, client.simGetImages(requests, vehicle_name=self.vehicle)):
                 self.add(kind="frame", sim_ns=max(self.sim_ns, image.time_stamp), camera=camera, time_stamp=image.time_stamp,
                          width=image.width, height=image.height, valid=valid_frame(camera, image))
 
     def read(self):
-        """Everything seen since the last call, in order."""
+        """Everything seen since the last call, in order. A lost simulator is reported once nothing is left."""
         found = []
         while not self.events.empty():
             found.append(self.events.get())
-        if self.error:
+        if self.error and not found:
             raise RuntimeError(f"the observer lost the simulator: {self.error}")
         return found
 

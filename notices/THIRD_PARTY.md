@@ -34,3 +34,7 @@ you pass it on. AirSim's notices are in the build's `notices` folder.
 Unreal Engine is licensed by Epic Games under the
 [Unreal Engine End User License Agreement](https://www.unrealengine.com/eula).
 The range uses only Unreal's basic shapes and materials made for Uaviary.
+
+The flight viewer uses the copy of [OpenSSL](https://www.openssl.org) 1.1.1 that
+comes with Unreal, under the OpenSSL and SSLeay licenses. A program you package with
+the viewer contains it.

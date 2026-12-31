@@ -26,8 +26,8 @@ uv run --locked python -m pytest --ignore tests/test_baseline.py
 ```
 
 If you changed how the drone flies or what its cameras show, also prepare the
-sample and run the flight checks. They take a few minutes and need Windows for
-the cameras.
+sample and run the flight checks. They take about 15 minutes on Windows and 5 on
+Linux. Only Windows checks the cameras and courses.
 
 ```sh
 moon run uaviary:sample

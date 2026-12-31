@@ -3,7 +3,7 @@
   "Version": 1,
   "VersionName": "1.0",
   "FriendlyName": "Uaviary",
-  "Description": "A simulated Holybro X650 with depth and color cameras, flown by PX4 through Cosys-AirSim.",
+  "Description": "A simulated Holybro X650 or 5-inch FPV quad with depth and color cameras, flown by PX4 through Cosys-AirSim.",
   "Category": "Science",
   "EngineVersion": "5.9.0",
   "EnabledByDefault": true,
@@ -11,6 +11,12 @@
   "Modules": [
     {
       "Name": "Uaviary",
+      "Type": "Runtime",
+      "LoadingPhase": "Default",
+      "PlatformAllowList": [ "Win64" ]
+    },
+    {
+      "Name": "UaviaryViewer",
       "Type": "Runtime",
       "LoadingPhase": "Default",
       "PlatformAllowList": [ "Win64" ]

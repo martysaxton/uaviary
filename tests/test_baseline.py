@@ -6,6 +6,7 @@ import sys
 
 import pytest
 
+from test_aircraft import LIMITS
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -58,3 +59,59 @@ def test_checked_and_settled_captures_match_each_held_pose(tmp_path):
             assert image["held_pose"] is True
             assert abs(image["floor_error_m"]) <= 0.002
         assert abs(run["floor_lag_ms"][camera]) < 1
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Courses need the rendered range")
+@pytest.mark.parametrize("aim", ["finish", "sphere"])
+def test_a_course_is_flown_scored_and_recorded(monkeypatch, aim):
+    import shutil
+    from uaviary import courses, flight, recording
+
+    monkeypatch.setenv("COURSE_AIM", aim)
+    out = f"runs/test-course-{aim}"
+    shutil.rmtree(ROOT / out, ignore_errors=True)
+    code = flight.fly(ROOT, "tests/course_pilot.py", out, course="easy")
+    flown = recording.read(ROOT / out)
+    assert flown.course == courses.named("easy") and flown.decisions and flown.decisions[0]["depth"]["width"] == 92
+    touched = [contact for contact in flown.contacts if contact["object"].startswith("Sphere")]
+    if aim == "finish":
+        assert code == 0 and flown.status == "pass" and not touched
+        assert max(moment.position_ned_m[0] for moment in flown.track) >= flown.course["settings"]["length_m"]
+    else:
+        assert code == 4 and flown.status == "fail" and touched
+        nearest = min(range(len(flown.course["spheres"])), key=lambda n: flown.course["spheres"][n]["position_ned_m"][0])
+        assert touched[0]["object"] == f"Sphere{nearest}"
+        assert flown.reason == f"the vehicle touched Sphere{nearest}"
+
+
+@pytest.mark.parametrize("name", LIMITS)
+def test_each_aircraft_takes_off_hovers_and_lands(name):
+    import shutil
+    from held_flight import run_sample_hover
+
+    out = f"runs/test-hover-{name}"
+    shutil.rmtree(ROOT / out, ignore_errors=True)
+    run = run_sample_hover(ROOT, out, name)
+    # The flight's own limits are on height, drift and landing.
+    assert run["code"] == 0 and run["vehicle"] == name and run["cleanup"] is True
+    low, high = LIMITS[name]["hover_throttle"]
+    assert low <= run["hover_throttle"] <= high
+    # Without wind, holding still needs no tilt and no turn. 5 degrees leaves room for corrections.
+    assert run["largest_tilt_deg"] <= 5 and run["largest_turn_deg"] <= 5
+
+
+@pytest.mark.parametrize("name", LIMITS)
+def test_a_pilot_is_told_the_position_in_time_to_steer_by_it(name, monkeypatch, tmp_path):
+    """At the 3 m/s of the course pilot, 0.1 s is 0.3 m. The X650 itself takes over 0.3 s to begin to follow a command."""
+    import shutil
+    from held_flight import run_position_check
+
+    out, notes = f"runs/test-position-{name}", tmp_path / "notes.json"
+    monkeypatch.setenv("POSITION_NOTES", str(notes))
+    shutil.rmtree(ROOT / out, ignore_errors=True)
+    run = run_position_check(ROOT, out, name, notes)
+    assert run["code"] == 0 and run["vehicle"] == name and run["cleanup"] is True
+    assert run["estimate_age_s"] <= 0.1
+    assert run["estimate_error_m"] <= 0.1
+    # A pilot that decides ten times a second then has a new position each time.
+    assert run["renewed_95_percent_within_s"] <= 0.1

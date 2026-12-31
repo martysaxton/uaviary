@@ -17,7 +17,7 @@ import time
 
 import numpy as np
 
-from uaviary import observer, session
+from uaviary import aircraft, flight, observer, session
 
 STEP_TICKS = 11         # 33 ms of simulated time
 OFFBOARD_AT, ARM_AT = 40, 60
@@ -154,7 +154,7 @@ def messages(buffer):
 
 
 class Ground:
-    """The program that commands PX4. PX4 answers it even while time stands still."""
+    """The program that commands PX4, over its camera link. PX4 answers it even while time stands still."""
 
     def __init__(self, port):
         from pymavlink import mavutil
@@ -207,7 +207,7 @@ class HeldFlight:
         self.simulator, self.relay, self.ground, self.client = simulator, relay, ground, client
 
     def state(self):
-        truth = self.client.simGetGroundTruthKinematics(vehicle_name=observer.VEHICLE)
+        truth = self.client.simGetGroundTruthKinematics(vehicle_name=aircraft.DEFAULT)
         turn = truth.orientation
         return dict(position=np.array(observer.vector(truth.position)), velocity=np.array(observer.vector(truth.linear_velocity)),
                     turn=np.array([turn.w_val, turn.x_val, turn.y_val, turn.z_val]))
@@ -244,7 +244,7 @@ def held_flight(root, out, result):
             with socket.create_server((session.HOST, 0)) as spare:
                 port = spare.getsockname()[1]
             lease = replace(lease, ports=lease.ports | {"simulator": ("tcp", port)})
-            ground = Ground(lease.ports["offboard"][1])
+            ground = Ground(lease.ports["camera"][1])
             simulator.start(lease, tick_ns=session.TICK_NS)
             relay.connect(port, 900)
             end = time.monotonic() + 900
@@ -259,7 +259,7 @@ def held_flight(root, out, result):
             before = Counter(relay.faults)      # the first ticks come before both programs have agreed on lockstep
             yield HeldFlight(simulator, relay, ground, client)
             result.update(relay_faults={name: relay.faults[name] - before[name] for name in FAULTS},
-                          tick_ns=session.TICK_NS, vehicle=observer.VEHICLE)
+                          tick_ns=session.TICK_NS, vehicle=aircraft.DEFAULT)
             result["relay_clean"] = not any(result["relay_faults"].values()) and relay.error is None
             result["lockstep"] = result["relay_clean"]
         finally:
@@ -269,6 +269,65 @@ def held_flight(root, out, result):
             for log in lease.work_dir.rglob("*.log"):
                 (out / log.name).write_bytes(log.read_bytes())
             (out / "result.json").write_text(json.dumps(result, indent=1, default=float) + "\n", encoding="utf-8")
+
+
+class Metered(session.Simulator):
+    """The usual simulator with a relay before PX4, which notes the motor commands and never holds time."""
+
+    def start(self, lease, *, tick_ns):
+        self.relay = Relay(lease.ports["simulator"][1])
+        with socket.create_server((session.HOST, 0)) as spare:
+            port = spare.getsockname()[1]
+        super().start(replace(lease, ports=lease.ports | {"simulator": ("tcp", port)}), tick_ns=tick_ns)
+        self.relay.connect(port, 900)
+
+    def stop(self, *, timeout_s):
+        self.relay.close()
+        return super().stop(timeout_s=timeout_s)
+
+
+def run_sample_hover(root, out, name):
+    """Fly the example pilot with one aircraft. Adds the throttle and attitude in the hover to the flight's result."""
+    simulator = Metered(root, craft=aircraft.named(name))
+    flight.fly(root, "examples/flight.py", out, runtime=simulator, aircraft=name)
+    folder = root / out
+    result = json.loads((folder / "result.json").read_text(encoding="utf-8"))
+    events = [json.loads(line) for line in (folder / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+    begin, end = (next(e["sim_ns"] for e in events if e.get("command") == command and e["phase"] == phase)
+                  for command, phase in (("hoverAsync", "result"), ("landAsync", "request")))
+    turns = np.array([e["orientation_wxyz"] for e in events if e.get("kind") == "state" and begin <= e["sim_ns"] <= end])
+    w, x, y, z = turns.T
+    heading = np.unwrap(np.arctan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)))
+    motors = [motor for at, motor in simulator.relay.motors if begin <= at * 1000 <= end]
+    result.update(hover_throttle=float(np.mean(motors)), motor_commands=len(motors),
+                  largest_tilt_deg=float(np.degrees(np.arccos(np.clip(1 - 2 * (x * x + y * y), -1, 1)).max())),
+                  largest_turn_deg=float(np.degrees(np.abs(heading - heading[0]).max())))
+    (folder / "hover.json").write_text(json.dumps(result, indent=1) + "\n", encoding="utf-8")
+    return result
+
+
+def run_position_check(root, out, name, notes):
+    """Weave with one aircraft and compare the position the pilot was told with the true one.
+
+    The two start from different points, so only their movements are compared. The age is the delay of the true path
+    that fits best. Whatever that delay cannot explain is the error.
+    """
+    code = flight.fly(root, "tests/position_pilot.py", out, aircraft=name)
+    result = json.loads((root / out / "result.json").read_text(encoding="utf-8"))
+    read = json.loads(notes.read_text(encoding="utf-8"))
+    times, after = (np.array([note[key] for note in read]) / 1e9 for key in ("sim_ns", "after_ns"))
+    told, true = (np.array([note[key] for note in read]) for key in ("told_ned_m", "true_ned_m"))
+    moving, best = times > times[0] + 1, (math.inf,)
+    for age in np.arange(0, 0.8, 0.001):
+        path = np.stack([np.interp(times[moving] - age, (times + after) / 2, axis) for axis in true.T], axis=1)
+        gap = told[moving] - path
+        best = min(best, (float(np.sqrt(np.mean((gap - gap.mean(axis=0)) ** 2))), float(age)))
+    renewed = np.diff(times[1:][(told[1:] != told[:-1]).any(axis=1)])
+    result.update(code=code, readings=len(read), estimate_error_m=best[0], estimate_age_s=best[1],
+                  renewed_every_s=float(np.median(renewed)), renewed_95_percent_within_s=float(np.percentile(renewed, 95)),
+                  longest_without_renewal_s=float(renewed.max()))
+    (root / out / "position.json").write_text(json.dumps(result, indent=1) + "\n", encoding="utf-8")
+    return result
 
 
 def follow(times, observed, given, commands, delays, lags):
@@ -350,7 +409,7 @@ class Cameras:
         self.ground = {name: self.floor(name, pictures[name], state) for name in pictures}
 
     def take(self):
-        depth, color, through = self.client.simGetImages(self.requests, vehicle_name=observer.VEHICLE)
+        depth, color, through = self.client.simGetImages(self.requests, vehicle_name=aircraft.DEFAULT)
         pictures = {}
         for name, image, measured in (("d455", depth, depth), ("d455_color", color, through)):
             place, turn = image.camera_position, image.camera_orientation

@@ -9,10 +9,10 @@ import pytest
 from flight_samples import CAMERAS, MS, commands, flight_events, frames, states
 
 
-def measure(events, *, rendered=True):
+def measure(events, *, rendered=True, course=None):
     from uaviary.flight import measure as evaluate
 
-    return evaluate(events, rendered=rendered)
+    return evaluate(events, rendered=rendered, course=course)
 
 
 def test_pilot_json_line_does_not_need_launcher_metadata():
@@ -31,6 +31,9 @@ def test_pilot_json_line_does_not_need_launcher_metadata():
     '{"schema":1,"command":"hoverAsync","phase":"result","sim_ns":NaN,"ok":true}',
     '{"schema":2,"command":"hoverAsync","phase":"result","sim_ns":1,"ok":true}',
     '{"schema":1,"command":"hoverAsync","phase":"result","ok":true}',
+    '{"schema":1,"command":["hoverAsync"],"phase":"result","sim_ns":1,"ok":true}',
+    '{"schema":1,"command":"hoverAsync","phase":["result"],"sim_ns":1,"ok":true}',
+    '{"schema":1,"phase":"decision","sim_ns":-1,"velocity_ned_m_s":[1,0,0]}',
 ])
 def test_pilot_lines_require_unambiguous_schema_and_arguments(line):
     from uaviary.flight import parse_command
@@ -183,3 +186,41 @@ def test_readiness_is_a_full_simulated_second_at_the_settled_position(rendered):
     final = states(rest)[-1]
     for change in (dict(position_ned_m=[0.015, 0.015, 8.985]), dict(landed_state="Flying"), dict(sim_ns=0)):
         assert not ready(**(healthy | {"events": [*rest[:-1], final | change]}))
+
+
+def course_events(*, contact=None, north=12.0, east=0.0, down=6.0):
+    """The sample flight without its hover command, passing one point on its way."""
+    events = [e for e in flight_events() if e.get("command") != "hoverAsync"]
+    crossing = next(e for e in states(events) if e["sim_ns"] > 3000 * MS)
+    crossing["position_ned_m"] = [north, east, down]
+    if contact:
+        events.append(dict(crossing, source="observer", kind="contact", object=contact))
+        events.sort(key=lambda e: e["sim_ns"])
+    for seq, event in enumerate(events):
+        event["seq"] = seq
+    return events
+
+
+COURSE = dict(settings=dict(length_m=10, width_m=6, height_m=5))
+
+
+def test_a_course_is_passed_by_reaching_the_finish_and_landing():
+    assert measure(course_events(), course=COURSE) == {}
+    # Touching the ground is part of every flight.
+    measure(course_events(contact="Ground"), course=COURSE)
+
+
+@pytest.mark.parametrize("change, reason", [
+    (dict(contact="Sphere7"), "touched Sphere7"), (dict(north=9.0), "finish"),
+    (dict(north=5.0, east=4.0), "finish"), (dict(north=5.0, down=3.0), "finish")])
+def test_a_course_is_failed_by_a_contact_or_by_not_reaching_the_finish(change, reason):
+    with pytest.raises(ValueError, match=reason):
+        measure(course_events(**change), course=COURSE)
+
+
+def test_leaving_the_course_cannot_be_made_good_later():
+    events = course_events()
+    earlier = next(e for e in states(events) if e["sim_ns"] > 2000 * MS)
+    earlier["position_ned_m"] = [4.0, 3.5, 7.0]
+    with pytest.raises(ValueError, match="finish"):
+        measure(events, course=COURSE)

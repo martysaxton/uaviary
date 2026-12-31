@@ -19,7 +19,7 @@ import time
 import urllib.request
 import zipfile
 
-from . import controller, inputs, prereqs, receipt
+from . import controller, inputs, prereqs, receipt, recording
 
 WINDOWS = platform.system() == "Windows"
 CONFIGS = ("development", "shipping")
@@ -317,7 +317,8 @@ def sample(root):
         out.mkdir(parents=True)
         place(prepared / "controller", out / "controller")
         place(prepared / "notices", out / "notices")
-        products = dict(controller=out / "controller", notices=out / "notices")
+        recording.package_samples(root / "samples" / recording.SAMPLES, out / "samples")
+        products = dict(controller=out / "controller", notices=out / "notices", samples=out / "samples")
         if WINDOWS:
             products["range"] = unreal_range(root, prepared / "plugins", out / "range")
         else:

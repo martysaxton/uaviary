@@ -19,14 +19,17 @@ uv run --locked python -m uaviary fly --pilot examples/flight.py --out runs/firs
 | --- | --- |
 | `--pilot` | Your script. It runs as you, with all your permissions, so only run code you trust. |
 | `--out` | A new folder inside the checkout for the results. An existing folder is refused. |
+| `--aircraft` | Optional: `x650` or `fpv5`, the [aircraft](../README.md#choose-an-aircraft) to fly. The default is `x650`. |
+| `--course` | Optional: a [course of spheres](courses.md) to fly through. Windows only. |
 
 Uaviary first checks that the prepared sample is complete and matches the
 source. If you have edited the source since, prepare it again.
 
-The drone is an X650, a 65 cm quadcopter, named `x650`. The PX4 flight
-controller flies it. On Windows it stands on a pad in a rendered range, facing
-a checkered target 10 m to the east. On Linux there is no rendering: the drone
-flies the same way over flat ground, without cameras.
+The drone is an X650, a 65 cm quadcopter, or with `--aircraft fpv5` a 5-inch FPV
+quad. Its name is `x650` or `fpv5`. The PX4 flight controller flies it. On Windows
+it stands on a pad in a rendered range, facing a checkered target 10 m to the
+east. On Linux there is no rendering: the drone flies the same way over flat
+ground, without cameras.
 
 Everything runs on your computer. The simulator only accepts connections from
 the computer it runs on. Up to 10 flights can run at once if it is fast enough.
@@ -39,12 +42,12 @@ Uaviary starts the script with its own Python once the drone has come to rest:
 python your_script.py --host 127.0.0.1 --port 41451 --vehicle x650
 ```
 
-Always use the values given, because the port differs between flights. The
-script can use Python's standard library, NumPy and the `cosysairsim` client.
-It must finish within 180 seconds of real time.
+Always use the values given, because the port differs between flights and
+`--vehicle` names the aircraft. The script can use Python's standard library, NumPy
+and the `cosysairsim` client. It must finish within 180 seconds of real time.
 
-- **Standard output** is only for the [command report](#report-each-command).
-  Anything else printed there fails the flight.
+- **Standard output** is only for the [command report](#report-each-command) and
+  [decisions](#report-decisions). Anything else printed there fails the flight.
 - **Standard error** is for your own messages. They appear in the terminal.
 - **Exit code** 0 means your script thinks the flight went well. Anything else
   fails the flight.
@@ -83,6 +86,13 @@ state = client.getMultirotorState(vehicle_name=vehicle)
 `simGetGroundTruthKinematics` returns the same `position`, `linear_velocity` and
 `orientation` as they really are in the simulation. Uaviary measures your flight
 with it. A pilot meant for a real drone should not use it.
+
+**How old it is.** PX4 works its position out from sensors, so what you read is
+not quite the present. In our test flights the position was 0.08 s old on average,
+and a new one came about every 0.033 s. Both are in simulated time and were the
+same on Windows and Linux. At 3 m/s the drone is 0.24 m past the place you read.
+Do not count on an even pace: once, on Windows, 0.3 s of simulated time passed
+before a call answered.
 
 **Directions.** `x_val` is north, `y_val` is east and `z_val` is **down**. A
 drone that climbs 3 m has a `z_val` 3 lower than before.
@@ -147,8 +157,12 @@ because it hides errors.
 for long enough. Watch the simulated time yourself, then land.
 
 The client has many more calls, such as `moveByVelocityAsync`. They work, but
-`fly` only scores the flight described here. Calls that change the scenery need
+`fly` only scores the flight described here, or a [course](courses.md). Calls that change the scenery need
 Windows.
+
+Wait 2 simulated seconds after takeoff before the first move. PX4 is just changing
+from taking off to holding. AirSim can take that for somebody else's command and
+then stops passing yours on.
 
 ## Two clocks
 
@@ -196,6 +210,13 @@ order, each finished before the next begins:
 The hover is measured from the result of `hoverAsync` to the request of
 `landAsync`.
 
+## Report decisions
+
+If your script steers by itself, it can also print what it decides: the velocity it
+wants and, if you like, the depth picture it decided from. This is optional and does
+not affect the score. [Recordings](recording.md#report-decisions-from-your-pilot)
+shows the line to print.
+
 ## What makes a good flight
 
 | Part | Limit |
@@ -222,6 +243,8 @@ The folder holds:
 
 - `result.json`: the verdict and measurements.
 - `events.jsonl`: every command and observation, one per line.
+- `recording.json`, `track.csv`, `commands.jsonl` and `decisions.jsonl`: the
+  [recording](recording.md), made to be kept and shared.
 - `simulator.log`, and `px4.log` on Linux: what the programs printed.
 
 | In `result.json` | Meaning |
@@ -241,14 +264,15 @@ A measurement is `null` when the flight ended too early to make it.
 
 Each line of `events.jsonl` has `schema`, `run_id`, `seq` (its number), `source`
 (`pilot` or `observer`), `wall_ms` (real milliseconds since the simulator was
-started) and `sim_ns`. Commands keep the fields you printed. Observations have a
-`kind`: `state` with positions and `landed_state`, or `frame` with the camera,
-its `time_stamp`, size and whether it was `valid`.
+started) and `sim_ns`. Commands and decisions keep the fields you printed. Observations
+have a `kind`: `state` with positions, attitude, velocity and `landed_state`, `frame`
+with the camera, its `time_stamp`, size and whether it was `valid`, or `contact`
+with the `object` the drone touched.
 
 | Exit code | Meaning |
 | --- | --- |
 | 0 | The flight was good and everything was closed |
-| 2 | The script or folder cannot be used. Nothing was started. |
+| 2 | The script, folder, aircraft or course cannot be used. Nothing was started. |
 | 3 | The prepared sample is missing, out of date or damaged. Run `moon run uaviary:sample`. |
 | 4 | The simulator, your script, the flight or the closing failed. See `reason`. |
 
@@ -257,6 +281,7 @@ its `time_stamp`, size and whether it was `valid`.
 | Problem | Try |
 | --- | --- |
 | The first Windows flight takes minutes to start | Wait. Unreal prepares its graphics once. Uaviary allows 15 minutes. |
+| "the simulator was not ready after 900 s", or 180 s on Linux | Uaviary gave up and closed everything. The message ends with what it was still waiting for. |
 | "the pilot printed something other than a command report" | Send your messages to standard error. |
 | "the pilot was still flying after 180 s" | Give up earlier in your script, so that there is time to land. |
 | "all 10 simulator sessions are in use" | Close another flight. |

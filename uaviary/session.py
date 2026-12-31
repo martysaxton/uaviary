@@ -16,20 +16,24 @@ import tempfile
 import threading
 import time
 
-from . import observer, prereqs, receipt
+from . import aircraft, observer, prereqs, receipt
 
 HOST = "127.0.0.1"
 TICK_NS = 3_000_000
 REST_NS = 1_000_000_000
 REST_M = 0.02
 # Every port moves up by the session's number, 0 to 9. PX4's start-up script uses the same bases.
+# AirSim commands PX4 over "control", PX4's offboard link. PX4 limits its camera link to 4,000 bytes a second, too few to
+# send a pilot more than four positions a second.
 PORTS = {
-    "api": ("tcp", 41451), "simulator": ("tcp", 4560), "control": ("udp", 14030), "control-px4": ("udp", 14280),
-    "offboard": ("udp", 14540), "offboard-px4": ("udp", 14580), "gimbal": ("udp", 13280), "gimbal-px4": ("udp", 13030),
+    "api": ("tcp", 41451), "simulator": ("tcp", 4560), "control": ("udp", 14540), "control-px4": ("udp", 14580),
+    "camera": ("udp", 14030), "camera-px4": ("udp", 14280), "gimbal": ("udp", 13280), "gimbal-px4": ("udp", 13030),
     "ground-station": ("udp", 18570),
 }
 SESSIONS = 10
+COURSE = "course.json"      # in the working folder when there is one
 WINDOWS = sys.platform == "win32"
+CAN_ARM = "Ready for takeoff!"      # PX4 prints this once its own checks allow arming
 
 
 @dataclass(frozen=True)
@@ -62,13 +66,14 @@ def lock(file):
 
 
 def port_free(kind, port):
-    """Whether nothing uses a port. A program can hold it on loopback alone or on every address, so try both."""
+    """Whether a program can open a port. Another can hold it on loopback alone or on every address, so try both.
+
+    Linux also keeps a port for up to a minute after its last connection. AirSim cannot open it then, so it is not free.
+    """
     for address in (HOST, ""):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM if kind == "udp" else socket.SOCK_STREAM) as test:
             if WINDOWS:
                 test.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-            elif kind == "tcp":
-                test.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)     # ignore finished connections
             try:
                 test.bind((address, port))
             except OSError:
@@ -77,7 +82,7 @@ def port_free(kind, port):
 
 
 def released(kind, port):
-    """Whether no program uses a port any more. Linux keeps a closed connection's port reserved for a minute."""
+    """Whether no program uses a port any more, even if Linux still keeps it."""
     if port_free(kind, port):
         return True
     if kind == "udp" or WINDOWS:
@@ -182,13 +187,14 @@ class Job:
         self.api.CloseHandle(self.handle)
 
 
-def settings(sample, lease, controller):
-    """AirSim's settings for one session, from the same file the Unreal plugin uses."""
+def settings(sample, lease, controller, craft):
+    """AirSim's settings for one session, from the same files the Unreal plugin uses."""
     source = sample / ("range/Plugins/Uaviary/Resources" if WINDOWS else "simulator") / "x650.json"
     chosen = json.loads(source.read_text(encoding="utf-8"))
+    craft.fit(chosen)
     chosen["ApiServerPort"] = lease.api_port
     chosen["Session"] = lease.run_id        # AirSim keeps this without using it
-    vehicle = chosen["Vehicles"][observer.VEHICLE]
+    vehicle = chosen["Vehicles"][craft.name]
     vehicle.update(TcpPort=lease.ports["simulator"][1], ControlPortLocal=lease.ports["control"][1],
                    ControlPortRemote=lease.ports["control-px4"][1])
     vehicle["Px4"].update(Launch=WINDOWS, Instance=lease.number, BundleDir=controller.as_posix(),
@@ -198,9 +204,9 @@ def settings(sample, lease, controller):
     return chosen
 
 
-def ready(*, responsive, vehicles, home, events, rendered):
+def ready(*, responsive, vehicles, home, events, rendered, vehicle=aircraft.DEFAULT):
     """Whether the vehicle has rested for one simulated second and every camera works."""
-    if not responsive or observer.VEHICLE not in vehicles or len(home) != 3 or not all(map(math.isfinite, home)):
+    if not responsive or vehicle not in vehicles or len(home) != 3 or not all(map(math.isfinite, home)):
         return False
     states = [event for event in events if event["kind"] == "state"]
     if len(states) < 2 or states[-1]["sim_ns"] - states[0]["sim_ns"] < REST_NS:
@@ -225,11 +231,12 @@ class Simulator:
     monotonic = staticmethod(time.monotonic)
     verify = staticmethod(receipt.verify)
 
-    def __init__(self, root, extra=()):
+    def __init__(self, root, extra=(), craft=aircraft.AIRCRAFT[aircraft.DEFAULT]):
+        self.craft = craft
         self.sample = Path(root) / "out/sample"
         self.extra = list(extra)        # more options for Unreal
         self.processes, self.logs, self.window = [], [], []
-        self.job = self.observer = self.pilot = self.pilot_done_ns = None
+        self.job = self.observer = self.pilot = self.pilot_done_ns = self.problem = None
         self.lines = queue.SimpleQueue()
         self.waiting = "the simulator has not answered yet"
 
@@ -250,8 +257,13 @@ class Simulator:
         self.lease, work = lease, lease.work_dir
         if tick_ns != TICK_NS:
             raise ValueError(f"AirSim steps {TICK_NS} ns at a time, not {tick_ns}")
+        course = work / COURSE
+        chosen = settings(self.sample, lease, self.sample / "controller", self.craft)
+        vehicle = chosen["Vehicles"][self.craft.name]
+        if course.exists():
+            vehicle["Yaw"] = 0.0       # courses lead north
         file = work / "settings.json"
-        file.write_text(json.dumps(settings(self.sample, lease, self.sample / "controller"), indent=1), encoding="utf-8")
+        file.write_text(json.dumps(chosen, indent=1), encoding="utf-8")
         if WINDOWS:
             self.job = Job()
             unreal = prereqs.unreal()
@@ -262,7 +274,7 @@ class Simulator:
                          "-RenderOffscreen", "-ResX=640", "-ResY=360", "-windowed", "-unattended", "-nosplash", "-NoSound",
                          "-NoLiveCoding", "-NoTraceServer", "-NoMessaging",
                          "-Multiprocess",       # otherwise Unreal's build tool writes into the finished project
-                         *self.extra],
+                         *([f"-UaviaryCourse={course}"] if course.exists() else []), *self.extra],
                         work / "console.log", stdin=subprocess.DEVNULL)
             return
         self.launch([self.sample / "simulator/uaviary-headless", file], work / "simulator.log", stdin=subprocess.PIPE)
@@ -270,6 +282,8 @@ class Simulator:
         folder.mkdir()
         env = {name: os.environ[name] for name in ("HOME", "USER", "LANG") if name in os.environ}
         env |= dict(PATH=f"{controller / 'bin'}:/usr/bin:/bin", PX4_SIM_MODEL="x650", PX4_SYS_AUTOSTART="4990")
+        # AirSim passes these on where it starts PX4 itself.
+        env |= {f"PX4_PARAM_{name}": str(value) for name, value in vehicle["Px4"].get("BootParameters", {}).items()}
         self.launch([controller / "bin/px4", "-d", "-i", lease.number, "-s", "etc/init.d-posix/rcS", "-w", folder,
                      controller / "rootfs/etc"], work / "px4.log", cwd=folder, env=env, stdin=subprocess.DEVNULL)
 
@@ -278,6 +292,11 @@ class Simulator:
             if process.poll() is not None:
                 raise RuntimeError(f"{Path(process.args[0]).name} stopped with code {process.returncode}")
 
+    def can_arm(self):
+        """Whether PX4 would accept a pilot's request to arm. It needs a position first, a few simulated seconds after its start."""
+        log = self.lease.work_dir / ("px4/px4.log" if WINDOWS else "px4.log")
+        return log.exists() and CAN_ARM in log.read_text(encoding="utf-8", errors="replace")
+
     def ready(self):
         """The observations at rest once the simulator is ready for a pilot, or None for not yet."""
         self.check_running()
@@ -285,25 +304,35 @@ class Simulator:
         if not self.observer:
             try:
                 socket.create_connection((HOST, self.lease.api_port), 1).close()
-                self.observer = observer.Observer(HOST, self.lease.api_port, WINDOWS, self.lease.run_id)
+                self.observer = observer.Observer(HOST, self.lease.api_port, WINDOWS, self.lease.run_id, self.craft.name)
             except observer.OtherSession:
                 raise
             except Exception as error:      # still starting
                 self.waiting = f"{type(error).__name__}: {error}"
                 return None
-            self.waiting = "the vehicle has no home position, has not come to rest, or a camera has not sent two good pictures"
         for event in self.observer.read():
-            if event["kind"] == "frame":
-                if event["valid"]:          # the first picture after launch is empty
-                    self.window.append(event)
+            if event["kind"] == "frame" and event["valid"]:         # the first picture after launch is empty
+                self.window.append(event)
+            if event["kind"] != "state":
                 continue
             first = next((e for e in self.window if e["kind"] == "state"), None)
             if first is None or not resting(first, event):
                 self.window = []            # still settling
             if event["landed_state"] == "Landed":
                 self.window.append(event)
-        if ready(responsive=True, vehicles=self.observer.vehicles, home=self.observer.home, events=self.window, rendered=WINDOWS):
-            return self.window
+        if ready(responsive=True, vehicles=self.observer.vehicles, home=self.observer.home, events=self.window, rendered=WINDOWS,
+                 vehicle=self.craft.name):
+            if self.can_arm():
+                return self.window
+            self.waiting = "the flight controller does not allow arming yet"
+            return None
+        states = [event for event in self.window if event["kind"] == "state"]
+        if not all(map(math.isfinite, self.observer.home)):
+            self.waiting = "the flight controller has not connected, or has no position yet. See simulator.log"
+        elif not states or states[-1]["sim_ns"] - states[0]["sim_ns"] < REST_NS:
+            self.waiting = "the vehicle has not come to rest"
+        else:
+            self.waiting = "a camera has not sent two good pictures"
         return None
 
     def launch_pilot(self, argv):
@@ -324,15 +353,20 @@ class Simulator:
         """What the observer and pilot have reported, and the pilot's exit code once the flight is over."""
         from .flight import parse_command
 
+        if self.problem:
+            raise self.problem
         self.check_running()
         time.sleep(0.02)
         code = self.pilot.poll()
         if code is not None:
             self.listener.join(5)
         messages = self.observer.read()
-        while not self.lines.empty():
-            messages.append(dict(parse_command(self.lines.get()), source="pilot"))
-        if code is None:
+        while not (self.lines.empty() or self.problem):
+            try:
+                messages.append(dict(parse_command(self.lines.get()), source="pilot"))
+            except ValueError as error:
+                self.problem = error        # for the next call, so that what came before is kept
+        if code is None or self.problem:
             return messages, None
         # Keep watching for a moment, so that the landing is seen even if the pilot leaves at once.
         self.pilot_done_ns = self.pilot_done_ns or self.observer.sim_ns

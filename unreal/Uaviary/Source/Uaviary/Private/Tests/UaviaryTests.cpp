@@ -2,8 +2,13 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Components/BoxComponent.h"
+#include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
+#include "GameFramework/Pawn.h"
 #include "Misc/ScopeExit.h"
+#include "PhysicsEngine/BodySetup.h"
+#include "Tests/AutomationCommon.h"
+#include "UaviaryCourse.h"
 #include "UaviaryPlacement.h"
 #include "UaviarySettings.h"
 
@@ -51,8 +56,8 @@ bool FUaviarySettingsTest::RunTest(const FString&)
 	Px4 = Vehicle->GetObjectField(TEXT("Px4"));
 	Number(TEXT("ApiServerPort"), Second, 41454);
 	Number(TEXT("TcpPort"), Vehicle, 4563);
-	Number(TEXT("ControlPortLocal"), Vehicle, 14033);
-	Number(TEXT("ControlPortRemote"), Vehicle, 14283);
+	Number(TEXT("ControlPortLocal"), Vehicle, 14543);
+	Number(TEXT("ControlPortRemote"), Vehicle, 14583);
 	Number(TEXT("Instance"), Px4, 3);
 	Number(TEXT("X"), Vehicle, 1.5);
 	Number(TEXT("Y"), Vehicle, -2.);
@@ -63,6 +68,47 @@ bool FUaviarySettingsTest::RunTest(const FString&)
 
 	Session.Instance = -1;
 	TestFalse(TEXT("Negative instance"), X650Settings(Session).IsValid());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUaviaryAircraftTest, "Uaviary.Aircraft", Flags)
+bool FUaviaryAircraftTest::RunTest(const FString&)
+{
+	const TArray<FAircraft> Known = ListAircraft();
+	if (!TestEqual(TEXT("Aircraft"), Known.Num(), 2)) return false;
+	TestTrue(TEXT("Their names"), Known[0].Name == TEXT("x650") && Known[1].Name == TEXT("fpv5"));
+	TestTrue(TEXT("Their sizes"), Known[0].WheelbaseM == .65 && Known[1].WheelbaseM == .24);
+	TestFalse(TEXT("An unknown name"), AircraftSettings(TEXT("x500")).IsValid());
+
+	FSession Session;
+	Session.Instance = 2;
+	const TSharedPtr<FJsonObject> Settings = AircraftSettings(TEXT("fpv5"), Session);
+	if (!TestTrue(TEXT("Settings"), Settings.IsValid())) return false;
+	const TSharedPtr<FJsonObject> Vehicles = Settings->GetObjectField(TEXT("Vehicles"));
+	if (!TestTrue(TEXT("One vehicle, by its name"), Vehicles->Values.Num() == 1 && Vehicles->HasField(TEXT("fpv5")))) return false;
+	const TSharedPtr<FJsonObject> Vehicle = Vehicles->GetObjectField(TEXT("fpv5")), Px4 = Vehicle->GetObjectField(TEXT("Px4"));
+	TestEqual(TEXT("Its mass"), Vehicle->GetObjectField(TEXT("Airframe"))->GetNumberField(TEXT("Mass")), Known[1].MassKg);
+	TestEqual(TEXT("Its hover"), Px4->GetObjectField(TEXT("BootParameters"))->GetNumberField(TEXT("MPC_THR_HOVER")), Known[1].HoverThrottle);
+	TestEqual(TEXT("The rest as for the X650"), Px4->GetNumberField(TEXT("Autostart")), 4990.);
+	TestEqual(TEXT("Its port"), Vehicle->GetNumberField(TEXT("TcpPort")), 4562.);
+
+	FTestWorldWrapper Wrapper;
+	if (!TestTrue(TEXT("World"), Wrapper.CreateTestWorld(EWorldType::Game))) return false;
+	UClass* Class = LoadClass<APawn>(nullptr, TEXT("/AirSim/CosysAirSim/Blueprints/Vehicles/Multirotor/BP_FlyingPawn.BP_FlyingPawn_C"));
+	if (!TestNotNull(TEXT("AirSim's drone"), Class)) return false;
+	for (const FAircraft& Aircraft : Known)
+	{
+		FActorSpawnParameters Options;
+		Options.Name = *Aircraft.Name;
+		APawn* Pawn = Wrapper.GetTestWorld()->SpawnActor<APawn>(Class, FTransform::Identity, Options);
+		if (!TestNotNull(TEXT("Drone"), Pawn)) return false;
+		TestEqual(TEXT("Its size beside the X650"), Pawn->GetActorScale3D().X, Aircraft.WheelbaseM / .65, 1.e-6);
+		// AirSim rests the lowest point of the collision shape on the ground.
+		UPrimitiveComponent* Shape = Cast<UPrimitiveComponent>(Pawn->GetRootComponent());
+		const double Below = -Shape->GetBodySetup()->AggGeom.CalcAABB(Shape->GetComponentTransform()).Min.Z / 100.;
+		TestEqual(TEXT("Its middle above the ground"), Below, Aircraft.BodyHeightM, .002);
+		Pawn->Destroy();
+	}
 	return true;
 }
 
@@ -92,8 +138,9 @@ bool FUaviarySamplesTest::RunTest(const FString&)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUaviaryStartTest, "Uaviary.Placement.Start", Flags)
 bool FUaviaryStartTest::RunTest(const FString&)
 {
-	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
-	ON_SCOPE_EXIT { World->DestroyWorld(false); };
+	FTestWorldWrapper Wrapper;
+	if (!TestTrue(TEXT("World"), Wrapper.CreateTestWorld(EWorldType::Game))) return false;
+	UWorld* World = Wrapper.GetTestWorld();
 	auto Box = [&](FVector Center, FVector Extent)
 	{
 		auto* Owner = World->SpawnActor<AActor>();
@@ -171,6 +218,36 @@ bool FUaviaryStartTest::RunTest(const FString&)
 	TestTrue(TEXT("Convert a start"), ToStartNed(FTransform(FVector(100., 200., 300.)), {600., 0., 400.}, 100., Ned));
 	TestTrue(TEXT("North, east, down in metres"), Ned.Equals({5., -2., -1.}, 1.e-4));
 	TestFalse(TEXT("Invalid scale"), ToStartNed(FTransform::Identity, FVector::ZeroVector, 0., Ned));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUaviaryCourseTest, "Uaviary.Course", Flags)
+bool FUaviaryCourseTest::RunTest(const FString&)
+{
+	const FString Text = TEXT(R"({"schema": 1, "seed": 1, "name": "two", "settings": {"length_m": 50, "width_m": 16, "height_m": 8},
+		"spheres": [{"position_ned_m": [10, -2, -3], "radius_m": 1.5}, {"position_ned_m": [20, 4, -1], "radius_m": 0.5}]})");
+	FCourse Course;
+	FString Error;
+	if (!TestTrue(TEXT("Course"), ParseCourse(Text, Course, Error))) { AddError(Error); return false; }
+	TestTrue(TEXT("Its size"), Course.Name == TEXT("two") && Course.Length == 50. && Course.Width == 16. && Course.Height == 8.);
+	const TPair<const TCHAR*, const TCHAR*> Damages[] = {{TEXT("\"schema\": 1"), TEXT("\"schema\": 2")}, {TEXT("length_m"), TEXT("length")},
+		{TEXT("\"spheres\""), TEXT("\"balls\"")}, {TEXT("[10, -2, -3]"), TEXT("[10, -2]")}, {TEXT("0.5}"), TEXT("0}")}, {TEXT("}]}"), TEXT("}]")}};
+	for (const auto& [Good, Bad] : Damages)
+	{
+		FCourse Refused;
+		TestFalse(FString::Printf(TEXT("With %s"), Bad), ParseCourse(Text.Replace(Good, Bad), Refused, Error));
+	}
+
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	ON_SCOPE_EXIT { World->DestroyWorld(false); };
+	TArray<AActor*> Placed;
+	if (!TestTrue(TEXT("Placed"), PlaceCourse(*World, Course, {100., 0., 50.}, Placed, Error))) { AddError(Error); return false; }
+	if (!TestEqual(TEXT("Every sphere"), Placed.Num(), 2)) return false;
+	const FBox Bounds = Placed[0]->GetComponentsBoundingBox();
+	TestTrue(TEXT("Position"), Bounds.GetCenter().Equals({1100., -200., 350.}, .5));
+	TestTrue(TEXT("Size"), Bounds.GetExtent().Equals(FVector(150.), .5));
+	TestEqual(TEXT("Name"), Placed[1]->GetName(), FString(TEXT("Sphere1")));
+	TestTrue(TEXT("Solid"), Placed[0]->GetActorEnableCollision() && Placed[0]->GetComponentByClass<UStaticMeshComponent>()->GetCollisionEnabled() == ECollisionEnabled::QueryAndPhysics);
 	return true;
 }
 #endif

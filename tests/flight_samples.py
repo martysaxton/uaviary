@@ -19,7 +19,8 @@ def flight_events(*, rendered=True):
     def state(ms, down, *, north=0.0, east=0.0, landed=False):
         add(ms, "observer", kind="state", vehicle="x650",
             landed_state="Landed" if landed else "Flying",
-            position_ned_m=[north, east, down], estimated_ned_m=[north + 4, east - 2, down - 9])
+            position_ned_m=[north, east, down], estimated_ned_m=[north + 4, east - 2, down - 9],
+            orientation_wxyz=[1.0, 0.0, 0.0, 0.0], velocity_ned_m_s=[0.0, 0.0, 0.0])
 
     def command(begin, end, name, **args):
         add(begin, "pilot", command=name, phase="request", args=args)
