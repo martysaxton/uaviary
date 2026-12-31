@@ -216,6 +216,22 @@ bool FViewerKeysTest::RunTest(const FString&)
 	Press(EKeys::Escape);
 	TestTrue(TEXT("Closed"), Closed == 1 && !UaviaryViewer::IsWatching(*Level.World) && Screens() == 0);
 	TestTrue(TEXT("The view and mouse are as before"), Player->GetViewTarget() == ViewBefore && !Player->bShowMouseCursor);
+
+	for (const bool bCourse : {true, false})
+	{
+		FSampleFlight Sample;
+		Sample.bCourse = bCourse;
+		Sample.Write(Options.Folder);
+		if (!TestTrue(TEXT("Opened: ") + Error, UaviaryViewer::Watch(*Level.World, Options, Error))) return false;
+		for (TObjectIterator<UViewerHud> It; It; ++It)
+		{
+			if (It->GetWorld() == Level.World && It->IsInViewport())
+			{
+				TestEqual(TEXT("The jump to a sphere is offered only with spheres"), It->JumpBar()->OffersSpheres(), bCourse);
+			}
+		}
+		UaviaryViewer::Close(*Level.World);
+	}
 	return true;
 }
 

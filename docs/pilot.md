@@ -23,7 +23,8 @@ uv run --locked python -m uaviary fly --pilot examples/flight.py --out runs/firs
 | `--course` | Optional: a [course of spheres](courses.md) to fly through. Windows only. |
 
 Uaviary first checks that the prepared sample is complete and matches the
-source. If you have edited the source since, prepare it again.
+source. This takes up to half a minute. If the source has changed since, Uaviary
+names the files and does not fly. Undo the change or prepare the sample again.
 
 The drone is an X650, a 65 cm quadcopter, or with `--aircraft fpv5` a 5-inch FPV
 quad. Its name is `x650` or `fpv5`. The PX4 flight controller flies it. On Windows
@@ -33,6 +34,25 @@ ground, without cameras.
 
 Everything runs on your computer. The simulator only accepts connections from
 the computer it runs on. Up to 10 flights can run at once if it is fast enough.
+
+### Where to keep your files
+
+Keep your pilots, courses and pictures in a new folder of the checkout, such as
+`mine`, or outside it:
+
+```text
+uv run --locked python -m uaviary fly --pilot mine/my_pilot.py --out runs/mine
+```
+
+You can add and edit files there as often as you like without preparing the sample
+again. Python, PNG and JSON files directly in the checkout are fine too. These
+count as changes to the source:
+
+- An edit to a file that came with Uaviary, also to `examples/flight.py`. Copy it first.
+- A new file in `deps`, `headless`, `notices`, `samples`, `uaviary` or `unreal`.
+- A new file of any other kind directly in the checkout, because build tools look for
+  their settings there.
+- A Git commit, also of your own files. Prepare the sample again after it.
 
 ## What your script receives
 
@@ -143,8 +163,8 @@ Rows run from top to bottom and pixels from left to right. Read the size from
 | --- | --- | --- |
 | `enableApiControl(True)` | Gives your script control | `isApiControlEnabled()` returns `True` |
 | `armDisarm(True)` | Starts the motors | It returns `True` |
-| `takeoffAsync(timeout_sec=45)` | Climbs to about 3 m | `.get()` returns `True` |
-| `hoverAsync()` | Stops and holds position | `.get()` returns `True` |
+| `takeoffAsync(timeout_sec=45)` | Climbs to about 3 m. Finishes at about 2.5 m, still climbing. | `.get()` returns `True` |
+| `hoverAsync()` | Holds position, once the climb is over | `.get()` returns `True` |
 | `landAsync(timeout_sec=60)` | Descends and lands | `.get()` returns `True` |
 | `armDisarm(False)` | Stops the motors | It returns `True` |
 | `enableApiControl(False)` | Gives control back | `isApiControlEnabled()` returns `False` |
@@ -160,9 +180,14 @@ The client has many more calls, such as `moveByVelocityAsync`. They work, but
 `fly` only scores the flight described here, or a [course](courses.md). Calls that change the scenery need
 Windows.
 
-Wait 2 simulated seconds after takeoff before the first move. PX4 is just changing
-from taking off to holding. AirSim can take that for somebody else's command and
-then stops passing yours on.
+Wait 2 simulated seconds after `takeoffAsync` before the next command, as the example
+does. There are two reasons:
+
+- **Before a move**, such as `moveByVelocityAsync`: PX4 is just changing from taking off
+  to holding. AirSim can take that for somebody else's command and then stops passing
+  your moves on.
+- **Before `hoverAsync`**: it is not a move and is not lost this way. But the drone still
+  climbs almost half a metre, which would count as movement in your hover.
 
 ## Two clocks
 
@@ -245,7 +270,9 @@ The folder holds:
 - `events.jsonl`: every command and observation, one per line.
 - `recording.json`, `track.csv`, `commands.jsonl` and `decisions.jsonl`: the
   [recording](recording.md), made to be kept and shared.
-- `simulator.log`, and `px4.log` on Linux: what the programs printed.
+- `simulator.log`: what the simulator printed.
+- `px4.log` on Linux: what the flight controller printed. On Windows look in
+  `console.log`, where the simulator repeats the flight controller's messages.
 
 | In `result.json` | Meaning |
 | --- | --- |
@@ -258,7 +285,7 @@ The folder holds:
 | `sensors` | Each camera with its size |
 | `cleanup` | Whether everything was closed afterwards |
 | `run_id`, `started_utc`, `vehicle`, `platform` | What was flown, when and where |
-| `pilot_sha256`, `receipt_sha256` | Fingerprints of your script and of the prepared sample |
+| `pilot_sha256`, `receipt_sha256` | Fingerprints of your script and of the prepared sample. Other files that your script reads or imports are not included. |
 
 A measurement is `null` when the flight ended too early to make it.
 

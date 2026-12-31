@@ -301,6 +301,7 @@ void UViewerSubsystem::AddHud(APlayerController& Player)
 	Hud->OrbitArea()->OnWheel.BindWeakLambda(this, [this](float Notches) { Orbit.Zoom(Notches); Look(false); });
 	Hud->Camera()->SetCamera(Picture);
 	Hud->ShowDepth(Flight->Decisions.ContainsByPredicate([](const FDecision& D) { return !D.Depth.IsEmpty(); }));
+	Hud->JumpBar()->OfferSpheres(Flight->Course.IsSet());
 	Hud->SetDetailsOpen(!Flight->Reason.IsEmpty());		// they say why it failed
 
 	FStripSeries Speed{Flight->Times, {}}, Clearance;

@@ -175,13 +175,10 @@ def test_unsafe_or_invalid_inputs_fail_before_launch(root, path, capsys):
 def test_stale_sample_stops_before_simulation(root, capsys):
     runtime = Runtime(fault="stale")
     assert fly(root, runtime) == 3
-    assert runtime.lease is None
-    run = root / "runs/first"
-    if run.exists():
-        result = json.loads((run / "result.json").read_bytes())
-        assert result["code"] == 3 and result["status"] == "fail" and result["reason"]
-    else:
-        assert capsys.readouterr().err.strip()
+    assert runtime.lease is None and not (root / "runs/first").exists()
+    # The check takes half a minute, so it is announced.
+    first, *rest = capsys.readouterr().err.splitlines()
+    assert first.startswith("Checking") and rest[0].startswith("Cannot fly: ")
 
 
 @pytest.mark.parametrize("platform, course, reason", [

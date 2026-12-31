@@ -94,6 +94,8 @@ def test_each_aircraft_takes_off_hovers_and_lands(name):
     run = run_sample_hover(ROOT, out, name)
     # The flight's own limits are on height, drift and landing.
     assert run["code"] == 0 and run["vehicle"] == name and run["cleanup"] is True
+    # Half of what a flight may use, so that the example passes on any computer.
+    assert run["vertical_range_m"] <= 0.25
     low, high = LIMITS[name]["hover_throttle"]
     assert low <= run["hover_throttle"] <= high
     # Without wind, holding still needs no tilt and no turn. 5 degrees leaves room for corrections.

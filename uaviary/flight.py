@@ -165,6 +165,7 @@ def fly(root, pilot, out, runtime=None, course=None, aircraft=fleet.DEFAULT):
     except (OSError, ValueError) as error:
         print(f"Cannot fly: {error}", file=sys.stderr)
         return 2
+    print("Checking that the build still matches the source. This takes up to half a minute.", file=sys.stderr, flush=True)
     try:
         runtime.verify(root, receipt)
     except (OSError, ValueError, RuntimeError) as error:

@@ -33,7 +33,7 @@ are ideal: they add no noise and see farther than a D455.
 | System | What works |
 | --- | --- |
 | Windows x64 | Everything, including the rendered range, cameras, courses and watching flights. Needs a graphics card that runs Unreal Engine 5.9. |
-| Linux x86-64, including WSL2 | Flight without graphics, cameras or courses. You can watch its recordings on Windows. **Pending:** it works for us but has not been confirmed on a clean computer. |
+| Linux x86-64, including WSL2 | Flight without graphics, cameras or courses. You can watch its recordings on Windows. Flights and the hover and velocity checks passed on Ubuntu 26.04 under WSL2. The build tools were already installed there, so the install line below has not been tried on a new system. |
 
 ## Prerequisites
 
@@ -72,9 +72,11 @@ moon run uaviary:prereqs
 ```
 
 On Windows use a short folder such as `C:\src`. The download is about 2 GB,
-because it includes the simulator and the flight controller. The checkout takes
-about 3.9 GB on disk before you build anything. The last command shows where it
-found each tool and how to install what is missing.
+because it includes the simulator and the flight controller. It took us about 45
+minutes, with long stretches in which nothing is printed. The checkout takes
+3.9 GB on disk before you build anything, and after that about 12 GB on Windows
+or 7 GB on Linux. The last command shows where it found each tool and how to
+install what is missing.
 
 ## First flight
 
@@ -88,13 +90,16 @@ uv run --locked python -m uaviary fly --pilot examples/flight.py --out runs/firs
 range. The first time took us 11 minutes on Windows and 5 on Linux, on a fast
 computer. It ends by printing the path of `out/sample/receipt.json`.
 
-The flight starts the simulator in the background, without a window. The first
-start on Windows can take several minutes while Unreal prepares its graphics.
-A good flight ends like this:
+Uaviary first checks that the build still matches the source, which takes up to
+half a minute. Then it starts the simulator in the background, without a window.
+The first start on Windows can take several minutes while Unreal prepares its
+graphics. A good flight ends like this. On Linux there is no line about cameras
+after "Hovering":
 
 ```text
 Taking off
 Hovering
+Cameras: depth 1280x748, color 1280x815
 Landing
 Flight complete
 Passed
@@ -193,8 +198,9 @@ path and is not a video. No simulator or flight controller runs. Playback stops
 once at the first contact. Press H for the keys, and drag in the scene to look
 around.
 
-Without a folder, `moon run uaviary:watch` lists the sample runs and the flights
-in `runs`, newest first. There are no sample runs yet. Two options can follow the
+Without a folder, `moon run uaviary:watch` opens a window that lists the sample runs
+and the flights in `runs`, newest first. The command ends when you close the window.
+There are no sample runs yet. Two options can follow the
 folder: `--at 20` starts paused at 20 seconds, and `--picture view.png` saves the
 screen and stops.
 
@@ -231,9 +237,10 @@ describes each of them.
 
 ## Write your own pilot
 
-Start from [examples/flight.py](examples/flight.py). The
-[pilot guide](docs/pilot.md) explains every call, unit and limit.
-Then try a [course](docs/courses.md).
+Copy [examples/flight.py](examples/flight.py) into a new folder of your own in the
+checkout, such as `mine`, and change the copy. New files there never call for another
+build. The [pilot guide](docs/pilot.md) explains every call, unit and limit. Then try
+a [course](docs/courses.md).
 
 ## Build it into another project
 
@@ -258,7 +265,9 @@ Set these in your environment before you run moon:
 - **A tool is missing:** run `moon run uaviary:prereqs`.
 - **A source folder is empty or at the wrong commit:** run
   `git submodule update --init --recursive`.
-- **"The source has changed since this build":** run `moon run uaviary:sample` again.
+- **"The source has changed since this build":** the message names the files. Undo the
+  change, or run `moon run uaviary:sample` again. If it names a new file of yours,
+  [keep it in a folder of its own](docs/pilot.md#where-to-keep-your-files).
 - **A flight does not start:** Uaviary gives up after 15 minutes on Windows or 3 on
   Linux, and says what it was still waiting for.
 - **A flight fails:** read `reason` in `result.json`, then `simulator.log` beside it.

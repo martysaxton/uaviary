@@ -14,6 +14,8 @@ import time
 
 from cosysairsim import ImageRequest, ImageType, LandedState, MultirotorClient
 
+# Takeoff is reported done at about 2.5 m, while the drone still climbs to 3 m.
+SETTLE_SIM_SECONDS = 2
 HOVER_SIM_SECONDS = 8
 MINIMUM_RISE_M = 1.0
 
@@ -91,7 +93,6 @@ class Pilot:
 
     def check_cameras(self):
         if not HAS_CAMERAS:
-            log("Skipping cameras: the simulator only has them on Windows")
             return
         depth, color = self.client.simGetImages(
             [
@@ -116,6 +117,12 @@ class Pilot:
             raise RuntimeError("d455_color sent a blank image")
 
         log(f"Cameras: depth {depth.width}x{depth.height}, color {color.width}x{color.height}")
+
+    def settle(self):
+        """Let the drone finish its climb, so that the hover starts level."""
+        settled_ns = self.sim_ns + SETTLE_SIM_SECONDS * 1_000_000_000
+        while self.read_state().timestamp < settled_ns:
+            time.sleep(0.05)
 
     def hover(self, ground_down):
         self.command("hoverAsync")
@@ -162,6 +169,8 @@ class Pilot:
         ground_down = state.kinematics_estimated.position.z_val
         if state.landed_state != LandedState.Landed or not math.isfinite(ground_down):
             raise RuntimeError("the drone must start on the ground")
+        if not HAS_CAMERAS:
+            log("Skipping cameras: the simulator only has them on Windows")
         self.check_cameras()
 
         self.may_have_control = True
@@ -172,6 +181,7 @@ class Pilot:
         log("Taking off")
         self.may_be_flying = True
         self.command("takeoffAsync", timeout_sec=45)
+        self.settle()
         log("Hovering")
         self.hover(ground_down)
         log("Landing")

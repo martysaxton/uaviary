@@ -13,6 +13,11 @@ NAME = "receipt.json"
 FIELDS = {"schema", "target", "config", "platform", "uaviary_revision", "source_digest", "dirty", "dependencies", "engine",
           "tools", "recipe_digest", "controller", "products"}
 CONTROLLER = {"key", "manifest_sha256", "origin", "compile_count", "reason"}
+# A new file counts as source in these folders, and directly in the checkout, where uv, moon and compilers look for settings.
+SOURCE_FOLDERS = {".config", ".moon", "deps", "headless", "notices", "samples", "uaviary", "unreal"}
+OWN_KINDS = {".py", ".png", ".json"}        # directly in the checkout these are pilots, pictures and courses
+SETTINGS = {"moon.json", "global.json"}     # except these
+SHOWN = 5
 
 
 def folder(root, target, config):
@@ -23,12 +28,32 @@ def host():
     return f"{platform.system()}-{platform.machine()}".lower()
 
 
+def is_source(path):
+    """Whether a new file could change a build or a flight. Any other belongs to the user, such as a pilot."""
+    folder, inside, _ = path.lower().partition("/")
+    return folder in SOURCE_FOLDERS if inside else Path(folder).suffix not in OWN_KINDS or folder in SETTINGS
+
+
 def own_files(root):
-    """[path, mode, SHA-256] of each of Uaviary's own files, including new ones that Git does not track yet."""
-    modes = {path: mode for path, mode in inputs.git_state(("", root))[2].items()}
-    listed = dependencies.git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard").split("\0")
+    """[path, mode, SHA-256] of each of Uaviary's own files, including new source files that Git does not track yet."""
+    modes = inputs.git_state(("", root))[2]
+    new = dependencies.git(root, "ls-files", "-z", "--others", "--exclude-standard").split("\0")
     return [[path, modes.get(path, "100644"), hashlib.sha256((root / path).read_bytes()).hexdigest()]
-            for path in sorted(set(filter(None, listed))) if modes.get(path) != "160000" and (root / path).is_file()]
+            for path in sorted({*modes, *filter(is_source, filter(None, new))})
+            if modes.get(path) != "160000" and (root / path).is_file()]
+
+
+def edits(root):
+    """Every file here and below ``deps`` that differs from its commit, and every dependency at another commit."""
+    def edited(item):
+        prefix, folder = item
+        listing = dependencies.git(folder, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all",
+                                   "--ignore-submodules=dirty")
+        found = [(entry[:2], entry[3:]) for entry in listing.split("\0") if entry]
+        return [f"{prefix}/{path}" if prefix else path for state, path in found if state != "??" or prefix or is_source(path)]
+
+    with ThreadPoolExecutor(8) as pool:
+        return sorted(path for found in pool.map(edited, inputs.repositories(root).items()) for path in found)
 
 
 def sources(root):
@@ -41,16 +66,25 @@ def sources(root):
         return path, dict(url=url, pin=pin, revision=found["commits"][""], nested={
             name: commit for name, commit in found["commits"].items() if name}, digest=inputs.digest(found["files"]))
 
-    def changed(repository):
-        return bool(dependencies.git(repository, "status", "--porcelain", "--ignore-submodules=none").strip())
-
-    every = inputs.repositories(root)
     with ThreadPoolExecutor(8) as pool:
-        edited = pool.map(changed, every.values())
         found = dict(pool.map(dependency, dependencies.declared(root).items()))
-        own = own_files(root)
-        return dict(uaviary_revision=dependencies.git(root, "rev-parse", "HEAD").strip(), dirty=any(edited),
-                    dependencies=found, source_digest=inputs.digest([own, {path: item["digest"] for path, item in found.items()}]))
+    own = own_files(root)
+    return dict(uaviary_revision=dependencies.git(root, "rev-parse", "HEAD").strip(), dirty=bool(edits(root)),
+                dependencies=found, source_digest=inputs.digest([own, {path: item["digest"] for path, item in found.items()}]))
+
+
+def difference(root, record, current):
+    """What changed after a build, for people to read."""
+    found = edits(root)
+    # Git's own ignored files count in a dependency, but Git does not name them.
+    found += [path for path, item in current["dependencies"].items() if item != record["dependencies"].get(path)
+              and not any(f"{name}/".startswith(f"{path}/") for name in found)]
+    if record["uaviary_revision"] != current["uaviary_revision"]:
+        found.insert(0, f"commit {current['uaviary_revision'][:7]} instead of {record['uaviary_revision'][:7]}")
+    more = f" and {len(found) - SHOWN} more" if len(found) > SHOWN else ""
+    if record["dirty"]:
+        return f"It was built with local edits. Edited now: {', '.join(found[:SHOWN]) or 'nothing'}{more}"
+    return f"Changed: {', '.join(found[:SHOWN])}{more}"
 
 
 def discard(root, target, config="development"):
@@ -107,9 +141,9 @@ def verify(root, path, release=False):
             raise ValueError(f"{name} has missing or unexpected files: {', '.join(sorted(different)[:5])}. {remedy}")
         if changed := [item for item in present if present[item] != wanted[item]]:
             raise ValueError(f"{', '.join(changed[:5])} changed after the build. {remedy}")
-    for name, value in sources(root).items():
-        if record[name] != value:
-            raise ValueError(f"The source has changed since this build ({name}). {remedy}")
+    current = sources(root)
+    if any(record[name] != value for name, value in current.items()):
+        raise ValueError(f"The source has changed since this build. {difference(root, record, current)}. {remedy}")
     if release and record["dirty"]:
         raise ValueError("This build includes local edits, so it cannot stand for a released revision")
     return record

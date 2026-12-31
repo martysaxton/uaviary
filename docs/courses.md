@@ -13,7 +13,8 @@ uv run --locked python -m uaviary fly --pilot tests/course_pilot.py --course eas
 ```
 
 [tests/course_pilot.py](../tests/course_pilot.py) is a simple pilot that knows
-where the spheres are. Yours should find them with its cameras.
+where the spheres of `easy` are. It flies as if every course were `easy`, so use it
+for that one only. Yours should find the spheres with its cameras.
 
 | Course | Length | Spheres | What it takes |
 | --- | --- | --- | --- |
@@ -52,7 +53,7 @@ settings = courses.Settings(length_m=100, width_m=30, height_m=10, spheres=60)
 courses.write("my-course.json", courses.generate(7, settings))
 ```
 
-Run this from the checkout with `uv run --locked python`, then fly with
+Run this from the checkout with `uv run --locked python`, then fly your own pilot with
 `--course my-course.json`. The first number is the seed, any whole number. The same
 seed and settings always give the same course. Another seed gives another course.
 

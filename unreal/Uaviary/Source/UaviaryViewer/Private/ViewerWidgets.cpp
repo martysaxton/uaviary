@@ -623,14 +623,26 @@ void UViewerJumpBar::Build()
 		Button->Setup(Action, Label, Tip);
 		Button->OnAction.BindLambda([this](EViewerAction Pressed) { OnAction.ExecuteIfBound(Pressed); });
 		Column->AddChildToVerticalBox(Button)->SetPadding(FMargin(0.f, 0.f, 0.f, 4.f));
+		return Button;
 	};
-	Add(EViewerAction::JumpLowestClearance, TEXT("Closest to a sphere"), TEXT("Where the drone came closest to a sphere"));
+	SphereButton = Add(EViewerAction::JumpLowestClearance, TEXT("Closest to a sphere"), TEXT("Where the drone came closest to a sphere"));
 	Add(EViewerAction::JumpFirstContact, TEXT("First contact"), TEXT("The first thing the drone touched in the air"));
 	NoteText = ViewerStyle::MakeText(WidgetTree, FString());
 	NoteText->SetColorAndOpacity(FSlateColor(ViewerStyle::QuietText()));
 	NoteText->SetAutoWrapText(true);
 	Column->AddChildToVerticalBox(NoteText)->SetPadding(FMargin(0.f, 6.f, 0.f, 0.f));
 	WidgetTree->RootWidget = Column;
+}
+
+void UViewerJumpBar::OfferSpheres(bool bOffer)
+{
+	Build();
+	SphereButton->SetVisibility(bOffer ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+}
+
+bool UViewerJumpBar::OffersSpheres() const
+{
+	return SphereButton && SphereButton->IsVisible();
 }
 
 void UViewerJumpBar::SetNote(const FString& Note)

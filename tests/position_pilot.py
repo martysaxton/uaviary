@@ -39,9 +39,6 @@ class PositionPilot(flight.Pilot):
             pass
 
     def hover(self, ground_down):
-        # PX4 is about to change from its takeoff to holding. AirSim can take that for somebody else's command, and then
-        # it stops passing on the pilot's.
-        self.wait()
         self.notes, self.noted = [], threading.Event()
         reader = threading.Thread(target=self.note, daemon=True)
         reader.start()

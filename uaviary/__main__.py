@@ -1,11 +1,15 @@
 """The steps that moon runs. Each can also be run on its own from the project folder."""
 
-import argparse
 import os
-from pathlib import Path
 import sys
 
-from . import aircraft, dependencies, inputs, prepare
+if sys.path[0] == os.getcwd():      # A pilot kept beside this package must not replace a module of the same name.
+    del sys.path[0]
+
+import argparse                                             # noqa: E402
+from pathlib import Path                                    # noqa: E402
+
+from . import aircraft, dependencies, inputs, prepare       # noqa: E402
 
 
 def parser():

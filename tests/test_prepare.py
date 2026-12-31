@@ -216,6 +216,109 @@ def test_dirty_source_invalidates_old_receipt_and_blocks_release(tmp_path, monke
         receipt.verify(tree.root, path, release=True)
 
 
+def refusal(root, path):
+    from uaviary import receipt
+
+    with pytest.raises(ValueError, match="changed since this build") as error:
+        receipt.verify(root, path)
+    return str(error.value)
+
+
+def test_new_files_of_the_user_leave_the_build_valid(tmp_path, monkeypatch):
+    from uaviary import receipt
+
+    tree = sources(tmp_path, monkeypatch)
+    path, _ = issue(tree.root, "sample", "development")
+    record = receipt.verify(tree.root, path, release=True)
+    for contents in ("first", "edited"):
+        for name in ("my_pilot.py", "view.png", "my-course.json", "examples/my_pilot.py", "tests/my_pilot.py", "docs/notes.txt",
+                     "mine/my_pilot.py", "mine/net/weights.pt"):
+            put(tree.root, name, contents)
+        assert receipt.verify(tree.root, path, release=True) == record
+    # Nor do they turn a new build into one with local edits.
+    assert receipt.sources(tree.root)["dirty"] is False
+
+
+def test_new_files_that_a_build_or_flight_could_use_are_refused_by_name(tmp_path, monkeypatch):
+    from uaviary import receipt
+
+    tree = sources(tmp_path, monkeypatch)
+    path, _ = issue(tree.root, "sample", "development")
+    put(tree.root, "my_pilot.py", "print()")
+    for name in ("uaviary/new.py", "unreal/Range/Source/New.cpp", "headless/new.hpp", "samples/one/track.csv", "notices/New.md",
+                 ".moon/tasks.yml", ".config/moon/tasks.yml", "uv.toml", ".python-version", "Directory.Build.props", "moon.json",
+                 "deps/px4/lib/driver/new.c", "deps/airsim/AirLib/new.hpp"):
+        new = put(tree.root, name, "new")
+        assert receipt.sources(tree.root)["dirty"] is True, name
+        message = refusal(tree.root, path)
+        assert name in message and "my_pilot.py" not in message
+        new.unlink()
+    receipt.verify(tree.root, path)
+
+
+def test_edited_and_deleted_files_are_refused_by_name(tmp_path, monkeypatch):
+    from uaviary import receipt
+
+    tree = sources(tmp_path, monkeypatch)
+    path, _ = issue(tree.root, "sample", "development")
+    for name in ("uaviary/controller.py", "moon.yml", "unreal/Range/Range.uproject", "examples/flight.py", "deps/px4/Makefile",
+                 "deps/px4/lib/driver/sensor.c"):
+        file = tree.root / name
+        before = file.read_bytes()
+        put(tree.root, name, "edited")
+        assert name in refusal(tree.root, path)
+        file.unlink()
+        assert name in refusal(tree.root, path)
+        file.write_bytes(before)
+    receipt.verify(tree.root, path)
+
+
+def test_changes_that_are_not_edits_are_explained_too(tmp_path, monkeypatch):
+    from uaviary import receipt
+
+    tree = sources(tmp_path, monkeypatch)
+    path, _ = issue(tree.root, "sample", "development")
+
+    # Git ignores this one, but a build could read it.
+    ignored = put(tree.nested, "calibration.inc", "#define GAIN 2")
+    assert "deps/px4" in refusal(tree.root, path)
+    ignored.unlink()
+    git(tree.root / "deps/airsim", "commit", "--quiet", "--allow-empty", "-m", "Another commit")
+    assert "deps/airsim" in refusal(tree.root, path)
+    git(tree.root / "deps/airsim", "checkout", "--quiet", tree.airsim)
+    receipt.verify(tree.root, path)
+
+    before = git(tree.root, "rev-parse", "HEAD")
+    put(tree.root, "my_pilot.py", "print()")
+    after = commit(tree.root, "Keep my pilot")
+    message = refusal(tree.root, path)
+    assert before[:7] in message and after[:7] in message
+
+    # A build with an edit that is taken back later.
+    edited = put(tree.root, "moon.yml", "tasks: {}")
+    path, _ = issue(tree.root, "sample", "development")
+    git(tree.root, "checkout", "--quiet", "--", edited.name)
+    assert "local edits" in refusal(tree.root, path)
+
+
+def test_many_changes_are_not_all_listed(tmp_path, monkeypatch):
+    tree = sources(tmp_path, monkeypatch)
+    path, _ = issue(tree.root, "sample", "development")
+    for number in range(8):
+        put(tree.root, f"uaviary/new{number}.py", "")
+    assert "uaviary/new4.py and 3 more." in refusal(tree.root, path)
+
+
+def test_files_beside_the_package_cannot_replace_python_modules(tmp_path):
+    """Python looks in the checkout first, where a pilot may well be called random.py."""
+    for file in (*(PROJECT / "uaviary").glob("*.py"), PROJECT / "unreal/Uaviary/Resources/aircraft.json"):
+        put(tmp_path, file.relative_to(PROJECT).as_posix(), file.read_bytes())
+    for name in ("argparse", "random", "numpy", "yaml"):
+        put(tmp_path, f"{name}.py", f"raise SystemExit('{name}.py was used')\n")
+    done = subprocess.run([sys.executable, "-m", "uaviary", "fly", "--help"], cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0 and "--pilot" in done.stdout, done.stdout + done.stderr
+
+
 def test_rejects_corrupt_products_and_receipts(tmp_path, monkeypatch):
     from uaviary import receipt
 

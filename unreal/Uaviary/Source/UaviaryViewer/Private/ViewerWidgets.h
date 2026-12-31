@@ -252,6 +252,9 @@ class UViewerJumpBar : public UUserWidget
 
 public:
 	void SetNote(const FString& Note);
+	/** Whether to offer the jump to a sphere. A flight without a course has none. */
+	void OfferSpheres(bool bOffer);
+	bool OffersSpheres() const;
 
 	FViewerActionDelegate OnAction;
 
@@ -260,5 +263,6 @@ protected:
 
 private:
 	void Build();
+	UPROPERTY(Transient) TObjectPtr<UViewerActionButton> SphereButton;
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> NoteText;
 };

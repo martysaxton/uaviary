@@ -83,6 +83,7 @@ def sources(tmp_path, monkeypatch, *, fetch=True):
     repository(root, {
         "uaviary/controller.py": "# Controller build recipe\n",
         "unreal/Range/Range.uproject": "{}",
+        "examples/flight.py": "print()\n",
         "moon.yml": "tasks:\n  px4-development:\n    command: python -m uaviary px4 development\n"
                     "  sample:\n    command: python -m uaviary sample\n",
         ".gitignore": "out/\nruns/\n.moon/cache/\n.venv/\n",
