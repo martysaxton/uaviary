@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
 
 import pytest
 
@@ -153,6 +154,40 @@ def test_bad_build_arguments_and_missing_dependency_have_different_exits(tmp_pat
     assert main(["verify"]) == 3
     output = capsys.readouterr()
     assert "px4" in (output.out + output.err).lower()
+
+
+@pytest.mark.parametrize("name, value", [
+    ("UAVIARY_CONTROLLER_STORE", "some/store"), ("UAVIARY_CONTROLLER_STORE", "~/store"), ("UAVIARY_CONTROLLER_STORE", "OFF"),
+    ("UAVIARY_REBUILD_CONTROLLER", "yes"), ("UAVIARY_REBUILD_CONTROLLER", "2"), ("UAVIARY_CONTROLLER_SYMBOLS", "Strip")])
+def test_a_setting_that_makes_no_sense_stops_every_step(tmp_path, monkeypatch, capsys, name, value):
+    from uaviary.__main__ import main
+
+    put(tmp_path, "moon.yml", "")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(name, value)
+    for step in (["verify"], ["px4", "development"], ["airsim", "shipping"], ["runtime", "development"], ["sample"]):
+        assert main(step) == 2
+        output = capsys.readouterr()
+        assert name in output.err and value in output.err and not output.out
+    assert [path.name for path in tmp_path.iterdir()] == ["moon.yml"]
+
+
+def test_a_second_build_waits_for_the_first(tmp_path, capsys):
+    from uaviary import prepare
+
+    entered = threading.Event()
+
+    def second():
+        with prepare.only_one(tmp_path, "sample"):
+            entered.set()
+
+    waiting = threading.Thread(target=second)
+    with prepare.only_one(tmp_path, "sample"), prepare.only_one(tmp_path, "airsim"):
+        waiting.start()
+        assert not entered.wait(0.5)
+    waiting.join(30)
+    assert entered.is_set()
+    assert capsys.readouterr().out == "Waiting for another sample build in this checkout\n"
 
 
 def issue(root, target, config):

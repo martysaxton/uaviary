@@ -10,16 +10,16 @@
 from contextlib import contextmanager
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import platform
 import shutil
 import subprocess
-import time
 import urllib.request
 import zipfile
 
-from . import controller, inputs, prereqs, receipt, recording
+from . import controller, inputs, prereqs, publication, receipt, recording, store
 
 WINDOWS = platform.system() == "Windows"
 CONFIGS = ("development", "shipping")
@@ -41,33 +41,19 @@ RUNTIME_PARTS = ("Binaries", "Config", "Content", "Resources")
 
 @contextmanager
 def only_one(root, name):
-    """Let one build at a time use a folder. The operating system releases the lock if a build dies."""
+    """Let one build at a time use a folder."""
     path = Path(root) / "out/locks" / f"{name}.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a+b") as file:
-        def attempt():
-            try:
-                if WINDOWS:
-                    import msvcrt
-                    file.seek(0)
-                    msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return True
-            except OSError:
-                return False
-        if not attempt():
+    with open(path, "ab") as file:
+        try:
+            publication.lock(file, True)
+        except (BlockingIOError, PermissionError):
             print(f"Waiting for another {name} build in this checkout", flush=True)
-            while not attempt():
-                time.sleep(1)
+            publication.patiently(lambda: publication.lock(file, True), math.inf)
         try:
             yield
         finally:
-            if WINDOWS:
-                import msvcrt
-                file.seek(0)
-                msvcrt.locking(file.fileno(), msvcrt.LK_UNLCK, 1)
+            publication.lock(file, False)
 
 
 def run(command, folder, env, log):
@@ -202,23 +188,58 @@ def airsim(root, config):
     print(f"AirSim libraries: {source}")
 
 
+def find_or_build(root, config, shelf):
+    """The flight controller for the current inputs. ``shelf`` is the store, if there is one.
+
+    Returns the receipt's controller record, and why the store could not be used or an empty text.
+    """
+    payload = root / "out/controller" / config / "payload"
+    examined = controller.examine(root, config)
+    key = inputs.controller_key(examined[1])
+    if fresh := controller.rebuild(os.environ):
+        made, why, shelf = None, "a rebuild was requested", None
+    elif unknown := inputs.unknown(examined[1]):
+        made, why, shelf = None, f"there is no telling whether this has changed: {', '.join(unknown)}", None
+    else:
+        made, why = store.lookup(root, config, key, shelf)
+    problem = ""
+    if not made:
+        made = controller.build(root, config, fresh=fresh, reason=why, examined=examined)
+        if shelf:
+            state, note = publication.publish(shelf, payload, key)
+            if state == "found":
+                try:
+                    made["manifest_sha256"] = store.activate(shelf / "v1" / key, payload, key)
+                except (OSError, ValueError, RuntimeError) as error:
+                    state, note = "kept", str(error)
+            problem = note if state == "kept" else ""
+            made["reason"] += f"; the store was not used: {note}" if problem else f"; {note}"
+    reason = made["reason"].replace(str(payload), "this checkout's controller")
+    if shelf:
+        reason = reason.replace(str(shelf / "v1" / key), "the store's controller")
+    return made | dict(reason=reason), problem
+
+
 def px4(root, config):
-    """Compile the flight controller and remember how it was made."""
-    root = Path(root).resolve()
+    """Prepare the flight controller and remember where it came from."""
+    root, shelf = Path(root).resolve(), store.location(os.environ)
     with only_one(root, f"px4-{config}"):
         result = root / "out/controller" / config / "result.json"
-        fresh = os.environ.get("UAVIARY_REBUILD_CONTROLLER") == "1"
-        reason = "rebuild requested" if fresh else "inputs changed" if result.is_file() else "first build"
-        if result.is_file():
-            previous = json.loads(result.read_text())
-            result.unlink()
-        else:
-            previous = {}
-        made = controller.build(root, config, fresh=fresh, reason=reason)
-        if not fresh and made["key"] == previous.get("key"):
-            made["reason"] = "inputs unchanged"
+        result.unlink(missing_ok=True)
+        made, problem = find_or_build(root, config, shelf)
         result.write_text(json.dumps(made))
-    print(f"Flight controller: {made['compile_count']} files compiled ({made['reason']})")
+    print("Flight controller: " + dict(
+        built=f"built from source, {made['compile_count']} files compiled ({made['reason']})",
+        local="reused from this checkout, nothing compiled",
+        shared=f"copied from the store in {shelf}, nothing compiled")[made["origin"]])
+    if problem:
+        print(f"The store in {shelf} was not used, so other checkouts cannot copy this controller: {problem}")
+
+
+def px4_environment(root, config):
+    """The settings that moon gave the px4 step. That task can have some of its own, which give way to the caller's."""
+    own = (inputs.task(root, f"px4-{config}") or {}).get("env") or {}
+    return {name: value for name, value in (own | os.environ).items() if own.get(name, "") is not None}
 
 
 def prepared_controller(root, config):
@@ -228,8 +249,10 @@ def prepared_controller(root, config):
         made = json.loads((folder / "result.json").read_text())
     except (OSError, ValueError):
         raise RuntimeError(f"The {config} flight controller has not been built. Run: moon run uaviary:px4-{config}") from None
-    if inputs.controller_key(controller.identify(root, config)) != made["key"]:
-        raise RuntimeError(f"PX4's inputs changed after it was built. Run: moon run uaviary:runtime-{config}")
+    if inputs.controller_key(controller.identify(root, config, px4_environment(root, config))) != made["key"]:
+        raise RuntimeError("The flight controller does not belong to PX4's current files, tools and settings. "
+                           f"Run: moon run uaviary:runtime-{config}. If that does not help, give this step the settings "
+                           f"that the step px4-{config} has.")
     controller.manifest.verify(folder / "payload", made["key"])
     return folder / "payload", made
 

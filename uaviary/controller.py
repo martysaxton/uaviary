@@ -23,26 +23,29 @@ from . import inputs, manifest, notices, prereqs
 
 TARGET = "px4_sitl_default"
 FLAGS = [TARGET]
-# Prints "name|identity" for whatever can change the result.
+# Prints "name|identity" for whatever can change the result. The identity is empty when a tool does not give one.
 TOOLS = r"""
-first() { "$@" 2>&1 | head -n 1; }
-echo "compiler|$(first gcc --version), $(first g++ --version)"
+first() { local text; text=$("$@" 2>&1) || return 0; echo "${text%%$'\n'*}"; }
+echo "compiler|$(first gcc --version)"
+echo "c++ compiler|$(first g++ --version)"
 echo "linker|$(first ld --version)"
 echo "cmake|$(first cmake --version)"
 echo "ninja|$(first ninja --version)"
 echo "make|$(first make --version)"
 echo "patch|$(first patch --version)"
-echo "abi|$(gcc -dumpmachine)"
-echo "python|$(python3 -c 'import importlib.metadata as m, sys
-names = "empy jinja2 jsonschema kconfiglib lark numpy packaging pyros-genmsg pyyaml toml".split()
-def version(name):
-    try: return m.version(name)
-    except m.PackageNotFoundError: return "none"
-print(sys.version.split()[0], *(name + "=" + version(name) for name in names))')"
+echo "abi|$(first gcc -dumpmachine)"
+echo "python|$(first python3 --version)"
+python3 -c 'import importlib.metadata as m
+for name in "empy jinja2 jsonschema kconfiglib lark numpy packaging pyros-genmsg pyyaml toml".split():
+    try: print("python " + name + "|" + m.version(name))
+    except m.PackageNotFoundError: print("python " + name + "|")' || echo "python packages|"
 """
+# On Windows this includes the Cygwin packages whose files are copied into the controller.
 RUNTIME = {
-    "Windows": 'echo "runtime|cygwin $(uname -r)"; echo "shell|$(mksh -c \'echo $KSH_VERSION\')"\n',
-    "Linux": 'echo "runtime|$(ldd --version 2>&1 | head -n 1)"\n',
+    "Windows": 'echo "runtime|$(first uname -r)"; echo "shell|$(first mksh -c \'echo $KSH_VERSION\')"\n'
+               + f'for name in {" ".join(notices.PACKAGES)}; do\n'
+               + '    echo "cygwin $name|$(sed -n "s/^$name //p" /etc/setup/installed.db)"\ndone\n',
+    "Linux": 'echo "runtime|$(first ldd --version)"\n',
 }
 # Compiles through these are counted, including those of the builds that PX4's own build starts.
 COMPILER = """#!{shell}
@@ -97,12 +100,21 @@ def shell(script, folder, env, log=None, path=()):
     return text
 
 
+def rebuild(env):
+    """Whether these settings ask for a complete build from source."""
+    choice = env.get("UAVIARY_REBUILD_CONTROLLER") or "0"
+    if choice not in ("0", "1"):
+        raise ValueError(f"UAVIARY_REBUILD_CONTROLLER is {choice!r}. Use 1, or leave it unset.")
+    return choice == "1"
+
+
 def tools(folder):
     """The identity of every tool a build uses."""
     Path(folder).mkdir(parents=True, exist_ok=True)
     listing = shell(TOOLS + RUNTIME[platform.system()], folder, {})
     found = dict(line.split("|", 1) for line in listing.splitlines() if "|" in line)
-    found["moon"] = prereqs.locate("moon")[1] if prereqs.locate("moon") else "none"
+    moon = prereqs.locate("moon")
+    found["moon"] = moon[1] if moon else "none"
     return found
 
 
@@ -212,36 +224,55 @@ def compile(work, env, symbols):
     return staged, len(count.read_text().splitlines())
 
 
-def identify(root, config, env=None):
-    """The complete input record of a build."""
+def identify(root, config, env=None, source=None):
+    """The complete input record of a build. ``source`` is PX4's inventory, when the caller already has it."""
     root = Path(root)
     env = os.environ if env is None else env
     record = inputs.capture(root, config=config, platform=f"{platform.system()}-{platform.machine()}".lower(), flags=FLAGS,
-                            tools=tools(root / "out/controller" / config), env=env)
+                            tools=tools(root / "out/controller" / config), env=env, source=source)
     return record
 
 
-def build(root, config, *, env=None, fresh=False, reason="new build"):
-    """Compile the controller. ``fresh`` discards earlier compiled files. Returns the receipt's controller record."""
+def examine(root, config, env=None):
+    """PX4's inventory and the input record made from it, so that the key describes exactly the files that are copied."""
+    source = inputs.inventory(Path(root) / inputs.PX4, inputs.GENERATED[inputs.PX4])
+    return source, identify(root, config, env, source)
+
+
+def recipe(record):
+    """What a build uses besides PX4's files. Ninja notices changed files, but not a different compiler or setting."""
+    return {name: value for name, value in record.items() if name not in ("commits", "files_sha256")}
+
+
+def build(root, config, *, env=None, fresh=False, reason="new build", examined=None):
+    """Compile the controller. ``fresh`` discards earlier compiled files. Returns the receipt's controller record.
+
+    ``examined`` is what ``examine`` returned, when the caller already has it.
+    """
     root = Path(root).resolve()
     if " " in str(root) or "'" in str(root):
         raise RuntimeError(f"PX4 cannot be built in a folder whose path has spaces or apostrophes: {root}")
     env = os.environ if env is None else env
     work = root / "out/controller" / config
-    record = identify(root, config, env)
+    source, record = examined or examine(root, config, env)
     key = inputs.controller_key(record)
-    # Ninja notices changed files, but not a different compiler or different settings.
-    recipe = {name: value for name, value in record.items() if name not in ("commits", "files_sha256")}
     settings = work / "settings.json"
-    if fresh or not settings.is_file() or json.loads(settings.read_text()) != recipe:
+    # PX4's build looks for some files by pattern, and only once. It would not notice a new one, or that one is gone.
+    names = dict(names=inputs.digest([member["path"] for member in source["files"]]))
+    if fresh or inputs.unknown(record) or not settings.is_file() or json.loads(settings.read_text()) != recipe(record) | names:
         remove(work / "source/build")
     settings.unlink(missing_ok=True)
-    source = inputs.inventory(root / inputs.PX4, inputs.GENERATED[inputs.PX4])
     snapshot(root / inputs.PX4, work / "source", source)
     staged, compiled = compile(work, inputs.build_environment(env), inputs.symbols(env))
-    settings.write_text(json.dumps(recipe))
-    if inputs.controller_key(identify(root, config, env)) != key:
-        remove(staged)
+    after = None
+    try:
+        after = identify(root, config, env)
+    finally:
+        if after != record:
+            remove(staged)
+    if recipe(after) == recipe(record):
+        settings.write_text(json.dumps(recipe(record) | names))
+    if after != record:
         raise RuntimeError("The flight controller's source or tools changed during the build. Run it again.")
     digest = manifest.create(staged, key)
     payload = work / "payload"

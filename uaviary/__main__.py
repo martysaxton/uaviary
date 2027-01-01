@@ -9,7 +9,7 @@ if sys.path[0] == os.getcwd():      # A pilot kept beside this package must not 
 import argparse                                             # noqa: E402
 from pathlib import Path                                    # noqa: E402
 
-from . import aircraft, dependencies, inputs, prepare       # noqa: E402
+from . import aircraft, controller, dependencies, inputs, prepare, store       # noqa: E402
 
 
 def parser():
@@ -50,7 +50,8 @@ def main(arguments=None):
 
         return watch(root, options.run, options.at, options.picture)
     try:
-        inputs.symbols(os.environ)
+        for setting in (inputs.symbols, controller.rebuild, store.location):
+            setting(os.environ)
     except ValueError as error:
         print(error, file=sys.stderr)
         return 2
@@ -74,4 +75,5 @@ def main(arguments=None):
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(errors="backslashreplace")       # A folder's name can have letters that the output cannot show.
     raise SystemExit(main())

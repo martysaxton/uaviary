@@ -11,7 +11,7 @@ from pathlib import Path, PurePosixPath
 import stat
 
 NAME = "manifest.json"
-MODES = {"file": {"100644", "100755"}, "link": {"120000"}}
+MODES = [("file", "100644"), ("file", "100755"), ("link", "120000")]
 
 
 def unique(pairs):
@@ -73,7 +73,7 @@ def read(data):
     """The parsed manifest and {path: member}. ValueError when it is malformed."""
     try:
         record = json.loads(data, object_pairs_hook=unique)
-    except ValueError as error:
+    except (ValueError, RecursionError) as error:
         raise ValueError(f"{NAME} is damaged: {error}") from None
     if not isinstance(record, dict) or record.keys() != {"schema", "controller_key", "files"} or record["schema"] != 1:
         raise ValueError(f"{NAME} is not a version 1 manifest")
@@ -83,7 +83,7 @@ def read(data):
         if not isinstance(path, str) or not path or path != PurePosixPath(path).as_posix() or "\\" in path \
                 or ":" in path or PurePosixPath(path).is_absolute() or ".." in PurePosixPath(path).parts:
             raise ValueError(f"{NAME} lists an unsafe path: {path!r}")
-        if item.get("mode") not in MODES.get(item.get("kind"), ()):
+        if (item.get("kind"), item.get("mode")) not in MODES:
             raise ValueError(f"{NAME} has a wrong kind or mode for {path}")
         if path.casefold() in folded:
             raise ValueError(f"{NAME} lists {path} twice")
@@ -98,7 +98,7 @@ def verify(root, key):
     try:
         data = (root / NAME).read_bytes()
     except FileNotFoundError:
-        raise ValueError(f"{root / NAME} is missing") from None
+        raise ValueError(f"{root / NAME if root.exists() else root} is missing") from None
     record, listed = read(data)
     if record["controller_key"] != key:
         raise ValueError(f"{root} was built from different source, tools or settings")

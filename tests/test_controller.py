@@ -3,7 +3,10 @@
 import os
 import subprocess
 
+import pytest
+
 from build_fixtures import git, put, sources
+from test_reuse import TOOLS, Compiler
 
 
 def test_snapshot_follows_edits_and_keeps_unchanged_files(tmp_path, monkeypatch):
@@ -55,3 +58,94 @@ def test_counts_only_compiler_runs(tmp_path):
     for arguments in (["/usr/bin/true", "-c", "a.c"], ["/usr/bin/true", "a.o"], ["true", "-c", "a.c"]):
         subprocess.run(["sh", str(ccache), *arguments], check=True, env=os.environ | {"UAVIARY_COMPILES": log.as_posix()})
     assert len(log.read_text().splitlines()) == 3
+
+
+def test_a_tool_that_does_not_answer_has_no_version(tmp_path, monkeypatch):
+    from uaviary import controller, prereqs
+
+    if os.name == "nt" and not prereqs.cygwin_root():
+        pytest.skip("Needs Cygwin")
+    known = controller.tools(tmp_path)
+    assert all(known.values())
+    monkeypatch.setattr(controller, "TOOLS", "cmake() { echo broken; return 1; }\n" + controller.TOOLS)
+    assert controller.tools(tmp_path) == known | {"cmake": ""}
+    monkeypatch.setattr(controller, "TOOLS", "python3() { return 127; }\n" + controller.TOOLS)
+    assert controller.tools(tmp_path)["python"] == ""
+
+
+@pytest.fixture
+def workshop(tmp_path, monkeypatch):
+    """A checkout, a stand-in for the compiler and a function that builds."""
+    from uaviary import controller
+
+    tree, compiler = sources(tmp_path, monkeypatch), Compiler()
+    compiler.install(monkeypatch)
+    return tree, compiler, lambda: controller.build(tree.root, "development")
+
+
+def test_a_build_uses_the_source_its_key_was_made_from(workshop, monkeypatch):
+    from uaviary import inputs
+
+    tree, compiler, build = workshop
+    real, looks = inputs.inventory, []
+
+    def inventory(*arguments):
+        found = real(*arguments)
+        looks.append(found)
+        if len(looks) == 1:
+            put(tree.nested, "sensor.c", "int passing;\n")
+        return found
+
+    monkeypatch.setattr(inputs, "inventory", inventory)
+    compiler.meanwhile = lambda: put(tree.nested, "sensor.c", "int n;\n")      # undone before the last look
+    with pytest.raises(RuntimeError, match="sensor.c changed"):
+        build()
+    assert not (tree.root / "out/controller/development/payload").exists()
+
+
+@pytest.mark.parametrize("late", ["source", "tool", "link"])
+def test_what_was_built_from_changed_inputs_is_thrown_away(workshop, late):
+    tree, compiler, build = workshop
+    work = tree.root / "out/controller/development"
+
+    def change():
+        if late == "source":
+            put(tree.nested, "sensor.c", "int later;\n")
+        elif late == "tool":
+            compiler.tools["compiler"] = "gcc 15.1"
+        else:
+            (tree.nested / ".git").rename(tree.nested / "git")      # The inputs cannot even be read any more.
+
+    compiler.meanwhile = change
+    with pytest.raises(RuntimeError):
+        build()
+    assert not (work / "staged").exists() and not (work / "payload").exists()
+
+    # Object files stay useful after an edit, but not when some may come from another compiler.
+    if late != "link":
+        compiled = put(work, "source/build/old.o", "compiled")
+        compiler.tools = dict(TOOLS)
+        build()
+        assert compiled.exists() == (late == "source")
+
+
+def test_nothing_compiled_is_kept_when_a_file_is_new_or_gone(workshop):
+    """PX4's build lists some folders only the first time."""
+    tree, _, build = workshop
+    build()
+    for change in (lambda: put(tree.nested, "new.yaml", "gain: 2\n"), lambda: (tree.nested / "new.yaml").unlink()):
+        compiled = put(tree.root, "out/controller/development/source/build/old.o", "compiled")
+        build()
+        assert compiled.exists()
+        change()
+        build()
+        assert not compiled.exists()
+
+
+def test_nothing_compiled_is_kept_while_a_tool_is_unknown(workshop):
+    tree, compiler, build = workshop
+    compiler.tools["compiler"] = ""
+    build()
+    compiled = put(tree.root, "out/controller/development/source/build/old.o", "compiled")
+    build()
+    assert not compiled.exists()

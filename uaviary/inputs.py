@@ -9,14 +9,15 @@ import hashlib
 import json
 import os
 from pathlib import Path
-
-import yaml
+import re
+import shutil
+import subprocess
 
 from . import dependencies
 
 PX4 = "deps/px4"
 # Files in this package that decide what the controller contains.
-RECIPE = ("uaviary/controller.py", "uaviary/notices.py")
+RECIPE = ("uaviary/controller.py", "uaviary/notices.py", "uaviary/licenses/*")
 # Written by builds, relative to each source tree. Everything else in the tree is an input.
 GENERATED = {
     PX4: {"build"},
@@ -27,6 +28,9 @@ SYMBOLS = ("strip", "keep")
 BUILD_VARIABLES = {"CPPFLAGS", "CFLAGS", "CXXFLAGS", "LDFLAGS", "LIBS", "CPATH",
                    "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "LIBRARY_PATH", "EXTERNAL_MODULES_LOCATION", "SOURCE_DATE_EPOCH"}
 BUILD_PREFIXES = ("PX4_", "CMAKE_")
+# Parts of moon's description of a task that do not reach its command: moon's own cache, which is off, and remarks.
+# Some of them name the project's folder in the workspace.
+NOT_IN_TASK = {"description", "inputs", "inputFiles", "inputGlobs", "state"}
 
 
 def canonical(record):
@@ -94,8 +98,10 @@ def member(folder, path, modes):
     file = folder / path
     if file.is_symlink() or file.is_junction():
         target = os.readlink(file)
-        if os.path.isabs(target) or not file.resolve().is_relative_to(folder.resolve()):
-            raise ValueError(f"{path} links to {target}, outside {folder}")
+        # PX4 is built from a copy, where any other link would lead somewhere else or back to this checkout.
+        place = Path(os.path.normpath(os.path.join(os.path.dirname(path), target)))
+        if place.is_absolute() or ".." in place.parts or not file.resolve().is_relative_to(folder.resolve()):
+            raise ValueError(f"{path} in {folder} links to {target}. Only relative links that stay in that folder can be built.")
         return dict(path=path, kind="link", target=target.replace("\\", "/"))
     if os.name == "nt":
         executable = modes.get(path) == "100755"
@@ -109,6 +115,8 @@ def member(folder, path, modes):
 def inventory(folder, generated=frozenset()):
     """The commits and exact contents of a source tree and everything nested in it."""
     folder = Path(folder)
+    if not dependencies.checked_out(folder):        # Git would answer for the repository around it.
+        raise RuntimeError(f"{folder} is missing. Run: moon run uaviary:verify")
     with ThreadPoolExecutor(min(32, 2 * (os.cpu_count() or 4))) as pool:
         states = list(pool.map(git_state, repositories(folder).items()))
         modes = {path: mode for _, _, tracked in states for path, mode in tracked.items()}
@@ -117,18 +125,27 @@ def inventory(folder, generated=frozenset()):
 
 
 def task(root, name):
-    """What moon will run: the task itself and the settings every task in the project shares."""
-    project = yaml.safe_load((Path(root) / "moon.yml").read_text(encoding="utf-8")) or {}
-    tasks = project.pop("tasks", None) or {}
-    return dict(task=tasks.get(name), project=project)
+    """What moon runs for a task, once it has merged every file that has a say in it. None if moon cannot tell.
+
+    In a step that moon started, this is the workspace it was started from, which can belong to a host project.
+    """
+    moon = shutil.which("moon")
+    if not moon:
+        return None
+    found = subprocess.run([moon, "task", f"uaviary:{name}", "--json"], cwd=root, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if found.returncode:
+        return None
+    return {field: value for field, value in json.loads(found.stdout).items() if field not in NOT_IN_TASK}
 
 
-def capture(root, *, config, platform, flags, tools, env=None):
+def capture(root, *, config, platform, flags, tools, env=None, source=None):
+    """Everything a controller build depends on. ``source`` is PX4's inventory, when the caller already has it."""
     root = Path(root)
     env = os.environ if env is None else env
-    source = inventory(root / PX4, GENERATED[PX4])
-    recipe = {name: hashlib.sha256((root / name).read_bytes()).hexdigest() if (root / name).is_file() else None
-              for name in RECIPE}
+    source = source or inventory(root / PX4, GENERATED[PX4])
+    recipe = {path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+              for name in RECIPE for path in root.glob(name)}
     return dict(schema=1, config=config, platform=platform, flags=list(flags), tools=dict(tools), symbols=symbols(env),
                 environment=build_environment(env), commits=source["commits"], files_sha256=digest(source["files"]),
                 recipe=recipe, moon=task(root, f"px4-{config}"))
@@ -136,3 +153,16 @@ def capture(root, *, config, platform, flags, tools, env=None):
 
 def controller_key(record):
     return digest(record)
+
+
+def unknown(record):
+    """The names of a build's inputs that could not be identified.
+
+    If there are any, two builds with the same key can still differ. Such a controller is always built from source, and
+    is neither taken from an earlier build nor offered to a later one.
+    """
+    found = [name for name, version in record["tools"].items() if version.strip() in ("", "none")]
+    if record["moon"] is None:
+        found.append(f"moon task px4-{record['config']}")
+    # A setting that names a file or folder. What is in it is not part of the record.
+    return found + [name for name, value in record["environment"].items() if re.search(r"[/\\@]", value)]

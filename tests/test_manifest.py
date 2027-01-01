@@ -76,6 +76,7 @@ def test_rejects_extra_member_wrong_key_and_missing_manifest(tmp_path):
 
 @pytest.mark.parametrize("fault", [
     "truncated", "wrong schema", "duplicate key", "duplicate member", "case collision", "escape", "size", "mode",
+    "kind is a list", "endless nesting",
 ])
 def test_rejects_malformed_inventory(tmp_path, fault):
     manifest, _ = payload(tmp_path)
@@ -95,9 +96,13 @@ def test_rejects_malformed_inventory(tmp_path, fault):
             first["size"] += 1
         case "mode":
             first["mode"] = "invalid"
+        case "kind is a list":
+            first["kind"] = ["file"]
     data = json.dumps(record)
     if fault == "truncated":
         data = data[:-1]
+    elif fault == "endless nesting":
+        data = "[" * 200_000
     elif fault == "duplicate key":
         data = '{"schema": 1, ' + data[1:]
     path.write_bytes(data.encode())

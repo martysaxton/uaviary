@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 
 import pytest
 
@@ -84,20 +85,105 @@ def test_recipe_and_host_changes_are_distinguished(tmp_path, monkeypatch):
     recipe.write_bytes(data.replace(b"px4 development", b"px4 development --debug"))
     assert key(root) != original
     recipe.write_bytes(data)
+    put(root, "uaviary/licenses/part.txt", "Terms that go with the controller\n")
+    assert key(root) != original
+    (root / "uaviary/licenses/part.txt").unlink()
+    assert key(root) == original
     put(root, "uaviary/controller.py", "# Changed build flags\n")
     assert key(root) != original
 
 
-def test_platform_toolchain_flags_and_environment_change_identity(tmp_path, monkeypatch):
+def test_the_task_is_the_one_moon_runs_in_the_active_workspace(tmp_path, monkeypatch):
+    """moon merges a workspace's shared tasks into the project's own. A host project brings its own workspace."""
     tree, key = checkout_and_key(tmp_path, monkeypatch)
-    root = tree.root
-    original = key(root)
-    for tool in TOOLS:
-        assert key(root, tools=TOOLS | {tool: "different"}) != original, tool
-    for change in (
-        dict(config="shipping"), dict(platform="linux-x86_64"), dict(flags=["-O3"]),
-        dict(env={"CXXFLAGS": "-DNEW_INPUT=1"}), dict(env={"UAVIARY_CONTROLLER_SYMBOLS": "keep"}),
+    original = key(tree.root)
+    recipe = tree.root / "moon.yml"
+    recipe.write_text("# A remark\n" + recipe.read_text().replace("command: python -m uaviary px4 development",
+                                                                 'command: "python -m uaviary px4 development"'))
+    assert key(tree.root) == original
+
+    host = tmp_path / "host"
+    put(host, "moon.yml", "tasks:\n  game:\n    command: git --version\n    deps: ['uaviary:px4-development']\n")
+    put(host, ".moon/workspace.yml", "projects:\n  game: .\n  uaviary: deps/uaviary\n")
+    git(host, "init", "-q")
+    (host / "deps").mkdir()
+    nested = tree.root.rename(host / "deps/uaviary")
+    for active in (nested, host):
+        monkeypatch.setenv("MOON_WORKSPACE_ROOT", str(active))      # as moon does for the steps it runs
+        assert key(nested) == original
+        shared = active / ".moon/tasks/all.yml"
+        put(active, ".moon/tasks/all.yml", "tasks:\n  other:\n    command: git --version\n    env:\n      CXXFLAGS: -O3\n")
+        assert key(nested) == original
+        for change in ("env:\n  CXXFLAGS: -O3\n", "tasks:\n  px4-development:\n    args: --debug\n"):
+            shared.write_text(change)
+            assert key(nested) != original, change
+        if active == nested:        # Only the active workspace counts.
+            monkeypatch.setenv("MOON_WORKSPACE_ROOT", str(host))
+            assert key(nested) == original
+        shared.unlink()
+
+
+def test_a_build_with_something_unknown_in_it_is_recognized(tmp_path, monkeypatch):
+    from uaviary import inputs
+
+    tree = sources(tmp_path, monkeypatch)
+
+    def unknown(tools=TOOLS, env={}):
+        return inputs.unknown(inputs.capture(tree.root, config="development", platform="test", flags=[], tools=tools, env=env))
+
+    assert unknown(env={"CXXFLAGS": "-O2 -DNEW=1", "CMAKE_BUILD_TYPE": "Debug", "EDITOR": "/usr/bin/vi"}) == []
+    assert unknown(TOOLS | {"compiler": ""}) == ["compiler"]
+    assert unknown(TOOLS | {"linker": " ", "sdk": "none"}) == ["linker", "sdk"]
+    # The key covers where these point, not what is there.
+    for name, value in (("CPATH", "/opt/include"), ("EXTERNAL_MODULES_LOCATION", "C:\\modules"), ("CXXFLAGS", "@flags.txt")):
+        assert unknown(env={name: value}) == [name]
+    with monkeypatch.context() as patch:
+        patch.setenv("PATH", str(tmp_path / "nothing"))
+        patch.setattr(inputs, "inventory", lambda *_: dict(commits={}, files=[]))       # needs Git
+        assert unknown() == ["moon task px4-development"]
+    put(tree.root, "moon.yml", "tasks: [")
+    assert unknown() == ["moon task px4-development"]
+
+
+def test_a_missing_source_tree_is_an_error(tmp_path, monkeypatch):
+    tree, key = checkout_and_key(tmp_path, monkeypatch)
+    px4 = (tree.root / "deps/px4").rename(tmp_path / "away")
+    (tree.root / "deps/px4").mkdir()        # Git leaves an empty folder here and answers for the repository around it.
+    with pytest.raises(RuntimeError, match="px4 is missing"):
+        key(tree.root)
+    (tree.root / "deps/px4").rmdir()
+    px4.rename(tree.root / "deps/px4")
+    key(tree.root)
+
+
+def test_links_must_mean_the_same_in_every_checkout(tmp_path, monkeypatch):
+    tree, key = checkout_and_key(tmp_path, monkeypatch)
+    alias = tree.nested / "alias"
+    try:
+        (tree.nested / "up").symlink_to("../..")
+    except OSError:
+        pytest.skip("This account may not make links")
+    for target, allowed in (
+        ("sensor.c", True), ("../../Makefile", True),
+        (str(tree.nested / "sensor.c"), False), ("../../../airsim/LICENSE", False),
+        ("../../../px4/Makefile", False),       # leaves and comes back by a name that a copy does not have
+        ("up/../airsim/LICENSE", False),        # leaves through another link
     ):
-        assert key(root, **change) != original, change
-    with pytest.raises(ValueError):
-        key(root, env={"UAVIARY_CONTROLLER_SYMBOLS": "unknown"})
+        alias.symlink_to(target)
+        if allowed:
+            key(tree.root)
+        else:
+            with pytest.raises(ValueError, match="lib/driver/alias.*relative"):
+                key(tree.root)
+        alias.unlink()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Only Windows has junctions")
+def test_a_junction_is_refused_because_it_is_never_relative(tmp_path, monkeypatch):
+    import _winapi
+
+    tree, key = checkout_and_key(tmp_path, monkeypatch)
+    put(tree.nested, "folder/part.c", "int part;\n")
+    _winapi.CreateJunction(str(tree.nested / "folder"), str(tree.nested / "alias"))
+    with pytest.raises(ValueError, match="lib/driver/alias.*relative"):
+        key(tree.root)

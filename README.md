@@ -33,22 +33,18 @@ are ideal: they add no noise and see farther than a D455.
 | System | What works |
 | --- | --- |
 | Windows x64 | Everything, including the rendered range, cameras, courses and watching flights. Needs a graphics card that runs Unreal Engine 5.9. |
-| Linux x86-64, including WSL2 | Flight without graphics, cameras or courses. You can watch its recordings on Windows. Flights and the hover and velocity checks passed on Ubuntu 26.04 under WSL2. The build tools were already installed there, so the install line below has not been tried on a new system. |
+| Linux x86-64, including WSL2 | Flight without graphics, cameras or courses. You can watch its recordings on Windows. Flights and the hover and velocity checks passed on Ubuntu 26.04 under WSL2. The build tools were already installed there, so the `apt` line below has not been tried on a new system. |
 
 ## Prerequisites
 
 Every system needs [Git](https://git-scm.com/downloads),
 [uv](https://docs.astral.sh/uv/getting-started/installation/) and
-[moon 2.6.10](https://github.com/moonrepo/moon/releases/tag/v2.6.10). uv installs
-Python for you. For moon, download the archive below, extract it and put its
-folder on your PATH.
+[moon 2.6.10](https://github.com/moonrepo/moon/releases/tag/v2.6.10), which runs the
+builds. uv installs Python for you.
 
-| System | moon archive |
-| --- | --- |
-| Windows x64 | `moon_cli-x86_64-pc-windows-msvc.zip` |
-| Linux x86-64 | `moon_cli-x86_64-unknown-linux-gnu.tar.xz` |
-
-**Windows** also needs:
+**Windows:** Install Git and uv from the links above. For moon, download
+`moon_cli-x86_64-pc-windows-msvc.zip`, extract it and put its folder on your PATH.
+You also need:
 
 - [Unreal Engine 5.9](https://www.unrealengine.com/download). If it is not in
   the usual place, set `UE_ROOT` to its folder.
@@ -56,11 +52,18 @@ folder on your PATH.
 - [Cygwin](https://cygwin.com), which builds the flight controller. The check
   below lists the Cygwin packages you still need.
 
-**Ubuntu** also needs:
+**Ubuntu:** The first line installs Git and the build tools, the others uv and moon
+in `~/.local/bin`:
 
 ```sh
-sudo apt install gcc g++ cmake make ninja-build rsync
+sudo apt install git curl xz-utils gcc g++ cmake make ninja-build rsync
+curl -LsSf https://astral.sh/uv/install.sh | sh
+curl -LO https://github.com/moonrepo/moon/releases/download/v2.6.10/moon_cli-x86_64-unknown-linux-gnu.tar.xz
+tar -xf moon_cli-x86_64-unknown-linux-gnu.tar.xz
+cp moon_cli-x86_64-unknown-linux-gnu/moon ~/.local/bin/
 ```
+
+Then open a new terminal, so that it finds uv and moon.
 
 ## Set up
 
@@ -75,8 +78,9 @@ On Windows use a short folder such as `C:\src`. The download is about 2 GB,
 because it includes the simulator and the flight controller. It took us about 45
 minutes, with long stretches in which nothing is printed. The checkout takes
 3.9 GB on disk before you build anything, and after that about 12 GB on Windows
-or 7 GB on Linux. The last command shows where it found each tool and how to
-install what is missing.
+or 7 GB on Linux. The last command shows where it found each build tool and how to
+install what is missing. It runs through moon and uv, so if one of those is missing it
+stops with an [error](#when-something-fails) instead.
 
 ## First flight
 
@@ -87,7 +91,7 @@ uv run --locked python -m uaviary fly --pilot examples/flight.py --out runs/firs
 ```
 
 `uaviary:sample` builds the flight controller, the simulator and a small flight
-range. The first time took us 11 minutes on Windows and 5 on Linux, on a fast
+range. The first time took us 15 minutes on Windows and 5 on Linux, on a fast
 computer. It ends by printing the path of `out/sample/receipt.json`.
 
 Uaviary first checks that the build still matches the source, which takes up to
@@ -242,6 +246,30 @@ checkout, such as `mine`, and change the copy. New files there never call for an
 build. The [pilot guide](docs/pilot.md) explains every call, unit and limit. Then try
 a [course](docs/courses.md).
 
+## Use several checkouts
+
+Compiling PX4, the flight controller, takes about 10 minutes on Windows and 3 on
+Linux. Uaviary keeps a copy of the result in a folder of your user account. Your next
+checkout with the same PX4 copies it from there in under a minute. Its first
+`uaviary:sample` then took us 6 minutes on Windows instead of 15. On Linux you save
+less, because the simulator is compiled at the same time and takes almost as long.
+
+The checkouts stay independent. Each one checks its copy and flies only with that.
+If you change PX4 or its settings in one of them, the others do not notice. A damaged
+copy is replaced, and you can delete the shared folder whenever no build is running.
+
+You do not need to set anything. If you want to, set these in your environment before
+you start moon:
+
+| Setting | Effect |
+| --- | --- |
+| `UAVIARY_CONTROLLER_STORE` | The full path of another folder for the shared copies, or `off` to share nothing |
+| `UAVIARY_REBUILD_CONTROLLER=1` | Compile PX4 again from the beginning, for this checkout only |
+| `UAVIARY_CONTROLLER_SYMBOLS=keep` | Keep PX4's debugging information. The default is `strip`. |
+
+[Shared flight controllers](docs/shared-controllers.md) says where the folder is, how to
+see where a controller came from, and what to do when something is wrong.
+
 ## Build it into another project
 
 ```sh
@@ -252,17 +280,13 @@ moon run uaviary:runtime-shipping
 Each one leaves an Unreal plugin, the flight controller, shared settings and
 notices in `out/runtime/<config>`, with a receipt that lists every file.
 
-Set these in your environment before you run moon:
-
-| Setting | Effect |
-| --- | --- |
-| `UE_ROOT` | The Unreal Engine 5.9 folder to use |
-| `UAVIARY_REBUILD_CONTROLLER=1` | Build the flight controller again even if nothing changed |
-| `UAVIARY_CONTROLLER_SYMBOLS=keep` | Keep its debugging information. The default is `strip`. |
-
 ## When something fails
 
-- **A tool is missing:** run `moon run uaviary:prereqs`.
+- **`uv` or `moon` "is not recognized" (Windows) or "command not found" (Linux):**
+  install it as described under [Prerequisites](#prerequisites) and open a new terminal.
+- **`Invalid moon version`:** install moon 2.6.10. If the message stays,
+  another moon comes first on your PATH.
+- **Another tool is missing:** run `moon run uaviary:prereqs`.
 - **A source folder is empty or at the wrong commit:** run
   `git submodule update --init --recursive`.
 - **"The source has changed since this build":** the message names the files. Undo the
